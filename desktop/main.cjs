@@ -146,31 +146,31 @@ function buildAppMenu() {
           {
             label: 'Smart Finder',
             submenu: [
-              { role: 'about', label: 'Smart Finder 정보' },
+              { role: 'about', label: 'About Smart Finder' },
               { type: 'separator' },
-              { role: 'hide', label: 'Smart Finder 가리기' },
+              { role: 'hide', label: 'Hide Smart Finder' },
               { role: 'hideOthers' },
               { role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit', label: 'Smart Finder 종료' },
+              { role: 'quit', label: 'Quit Smart Finder' },
             ],
           },
         ]
       : []),
     {
-      label: '파일',
+      label: 'File',
       submenu: [
         {
-          label: 'RAG 자연어 검색 포커스',
+          label: 'Focus RAG Search',
           accelerator: 'CmdOrCtrl+K',
           click: () => mainWindow?.webContents.send('focus-rag-search'),
         },
         { type: 'separator' },
-        isMac ? { role: 'close', label: '창 닫기' } : { role: 'quit', label: '종료' },
+        isMac ? { role: 'close', label: 'Close Window' } : { role: 'quit', label: 'Quit' },
       ],
     },
     {
-      label: '편집',
+      label: 'Edit',
       submenu: [
         { role: 'undo' },
         { role: 'redo' },
@@ -182,16 +182,16 @@ function buildAppMenu() {
       ],
     },
     {
-      label: '보기',
+      label: 'View',
       submenu: [
-        { role: 'reload', label: '새로고침' },
-        { role: 'toggleDevTools', label: '개발자 도구' },
+        { role: 'reload', label: 'Reload' },
+        { role: 'toggleDevTools', label: 'Toggle Developer Tools' },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
         { type: 'separator' },
-        { role: 'togglefullscreen', label: '전체 화면' },
+        { role: 'togglefullscreen', label: 'Toggle Full Screen' },
       ],
     },
   ]
@@ -256,8 +256,8 @@ async function createMainWindow() {
   } else {
     const errHtml = encodeURIComponent(
       `<html><body style="background:#14161c;color:#e6e8ef;font-family:-apple-system,sans-serif;padding:40px;">` +
-        `<h2>Smart Finder 로컬 백엔드 연결 실패</h2>` +
-        `<p>${BASE_URL} 서버를 시작할 수 없습니다. <code>backend/.venv</code>가 설치되어 있는지 확인해 주세요.</p>` +
+        `<h2>Smart Finder Local Backend Connection Failed</h2>` +
+        `<p>Could not start the local server at ${BASE_URL}. Please ensure <code>backend/.venv</code> is installed.</p>` +
         `</body></html>`,
     )
     await mainWindow.loadURL(`data:text/html;charset=utf-8,${errHtml}`)

@@ -86,6 +86,7 @@ class TidySettings(BaseModel):
     """프로필별 전체 설정."""
 
     profile: str = "work"
+    language: Literal["en", "ko"] = "en"
     auto_threshold: float = Field(default=85.0, ge=0.0, le=100.0)
     review_folder: str = "99. Review"
     enable_filename_standardization: bool = False

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, FileText, Loader2, Search, Sparkles, X } from 'lucide-react'
 import { api, formatBytes, formatDateTime } from '../api'
+import { useI18n } from '../i18n'
 import type { RagCitation, RagQueryResponse } from '../types'
 
 interface Props {
@@ -13,13 +14,6 @@ interface Props {
   externalQueryTrigger?: { query: string; ts: number } | null
 }
 
-const EXAMPLE_PROMPTS = [
-  '삼성 보안팀 AWS 점검 내용 요약해줘',
-  'ASA AWS 이관 회의록 찾아줘',
-  '와이온랩 학교폭력 예방 제안서 요약',
-  'Exynos 포털 최신 버전 알려줘',
-]
-
 export function RagSearchBar({
   profile,
   currentDir,
@@ -29,6 +23,7 @@ export function RagSearchBar({
   onIndexCurrentDir,
   externalQueryTrigger,
 }: Props) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [scopeCurrentOnly, setScopeCurrentOnly] = useState(false)
@@ -103,7 +98,7 @@ export function RagSearchBar({
       })
       setResult(res)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'RAG 검색 오류')
+      setError(e instanceof Error ? e.message : t.ragError)
     } finally {
       setLoading(false)
     }
@@ -138,8 +133,8 @@ export function RagSearchBar({
           value={query}
           onFocus={() => setOpen(true)}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="RAG 검색 (⌘K)"
-          aria-label="RAG 검색"
+          placeholder={t.ragPlaceholder}
+          aria-label={t.ragAriaLabel}
           className="flex-1 bg-transparent text-[12px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none min-w-0"
         />
         {query && (
@@ -171,7 +166,7 @@ export function RagSearchBar({
                     : 'text-[#6e6e73] hover:bg-black/5'
                 }`}
               >
-                전체 ({indexedCount})
+                {t.ragAll(indexedCount)}
               </button>
               <button
                 type="button"
@@ -183,7 +178,7 @@ export function RagSearchBar({
                     : 'text-[#6e6e73] hover:bg-black/5'
                 }`}
               >
-                현재 폴더
+                {t.ragCurrentFolder}
               </button>
             </div>
             {currentDir && (
@@ -201,7 +196,7 @@ export function RagSearchBar({
                 }}
                 className="text-[11px] font-medium text-[#007aff] hover:underline disabled:opacity-40"
               >
-                {indexing ? '인덱싱 중...' : '현재 폴더 인덱싱'}
+                {indexing ? t.ragIndexing : t.ragIndexCurrent}
               </button>
             )}
           </div>
@@ -209,11 +204,9 @@ export function RagSearchBar({
           <div className="max-h-[65vh] overflow-y-auto p-3.5 space-y-3">
             {!result && !loading && (
               <div className="space-y-2">
-                <div className="text-[11px] text-[#86868b]">
-                  파일 내용을 자연어로 물어보세요 (Enter)
-                </div>
+                <div className="text-[11px] text-[#86868b]">{t.ragPromptHint}</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {EXAMPLE_PROMPTS.map((p) => (
+                  {t.ragExamplePrompts.map((p) => (
                     <button
                       key={p}
                       type="button"
@@ -236,7 +229,7 @@ export function RagSearchBar({
             {loading && (
               <div className="py-8 text-center text-xs text-[#86868b] flex flex-col items-center gap-2">
                 <Loader2 className="w-5 h-5 text-[#007aff] animate-spin" />
-                <span>로컬 문서 검색 및 RAG 답변 생성 중...</span>
+                <span>{t.ragSearching}</span>
               </div>
             )}
 
@@ -245,7 +238,7 @@ export function RagSearchBar({
                 <div className="rounded-xl border border-[#007aff]/20 bg-[#007aff]/[0.05] p-3 space-y-1.5 selectable">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="inline-flex items-center gap-1 font-semibold text-[#007aff]">
-                      <Sparkles className="w-3.5 h-3.5" /> RAG 답변
+                      <Sparkles className="w-3.5 h-3.5" /> {t.ragAnswer}
                     </span>
                     <span className="text-[10px] text-[#86868b]">{result.duration_ms}ms</span>
                   </div>
@@ -259,7 +252,7 @@ export function RagSearchBar({
                 <div className="space-y-1">
                   {result.citations.length === 0 ? (
                     <div className="py-4 text-center text-xs text-[#86868b]">
-                      일치하는 문서가 없습니다.
+                      {t.ragNoMatches}
                     </div>
                   ) : (
                     result.citations.map((c) => (
@@ -284,7 +277,7 @@ export function RagSearchBar({
                             </span>
                             <button
                               type="button"
-                              title="파일 열기"
+                              title={t.ragOpenFile}
                               onClick={(e) => {
                                 e.stopPropagation()
                                 onOpenFile(c.path)

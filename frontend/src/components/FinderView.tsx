@@ -15,6 +15,7 @@ import {
   Code2,
 } from 'lucide-react'
 import { api, formatBytes, formatDateTime } from '../api'
+import { useI18n } from '../i18n'
 import type { FinderDetailResponse, FinderEntry, FinderListResponse } from '../types'
 
 export type FinderViewMode = 'icons' | 'list' | 'columns'
@@ -114,6 +115,7 @@ export function FinderView({
   onIndexPath,
   onNotify,
 }: Props) {
+  const { lang, t } = useI18n()
   const [sortKey, setSortKey] = useState<SortKey>('name')
   const [sortAsc, setSortAsc] = useState(true)
   const [detail, setDetail] = useState<FinderDetailResponse | null>(null)
@@ -182,14 +184,14 @@ export function FinderView({
     arr.sort((a, b) => {
       if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1
       let cmp = 0
-      if (sortKey === 'name') cmp = a.name.localeCompare(b.name, 'ko')
+      if (sortKey === 'name') cmp = a.name.localeCompare(b.name, lang)
       else if (sortKey === 'modified_at') cmp = a.modified_at.localeCompare(b.modified_at)
       else if (sortKey === 'size_bytes') cmp = a.size_bytes - b.size_bytes
-      else cmp = a.kind.localeCompare(b.kind, 'ko')
+      else cmp = a.kind.localeCompare(b.kind, lang)
       return sortAsc ? cmp : -cmp
     })
     return arr
-  }, [listing, sortKey, sortAsc])
+  }, [listing, sortKey, sortAsc, lang])
 
   const handleColumnItemClick = async (colIdx: number, entry: FinderEntry) => {
     onSelectPath(entry.path)
@@ -222,9 +224,9 @@ export function FinderView({
       setRenamingEntry(null)
       onSelectPath(res.path)
       onRefresh()
-      onNotify(`이름을 '${res.name}'(으)로 변경했습니다.`)
+      onNotify(t.msgRenamed(res.name))
     } catch (e) {
-      onNotify(e instanceof Error ? e.message : '이름 변경 실패', 'error')
+      onNotify(e instanceof Error ? e.message : t.errRenameFailed, 'error')
     }
   }
 
@@ -250,7 +252,7 @@ export function FinderView({
       {/* 이름 변경 인라인 팝업 (평소엔 숨김) */}
       {renamingEntry && (
         <div className="flex items-center gap-2 border-b border-black/10 bg-[#f5f5f7] px-4 py-2 text-xs">
-          <span className="text-[#6e6e73]">이름 변경:</span>
+          <span className="text-[#6e6e73]">{t.renameLabel}</span>
           <input
             autoFocus
             value={renameText}
@@ -265,13 +267,13 @@ export function FinderView({
             onClick={() => void handleRenameSubmit()}
             className="rounded-md bg-[#007aff] px-2.5 py-1 text-xs font-medium text-white"
           >
-            확인
+            {t.confirm}
           </button>
           <button
             onClick={() => setRenamingEntry(null)}
             className="text-xs text-[#6e6e73] hover:text-[#1d1d1f]"
           >
-            취소
+            {t.cancel}
           </button>
         </div>
       )}
@@ -280,7 +282,7 @@ export function FinderView({
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {!listing ? (
           <div className="flex-1 flex items-center justify-center text-xs text-[#86868b]">
-            불러오는 중...
+            {t.loading}
           </div>
         ) : viewMode === 'columns' ? (
           /* ========== 1. macOS Finder 기본: 컬럼 보기 (Miller Columns) ========== */
@@ -291,7 +293,7 @@ export function FinderView({
                 className="w-60 shrink-0 h-full overflow-y-auto py-1.5 px-1.5"
               >
                 {col.entries.length === 0 ? (
-                  <div className="py-10 text-center text-[11px] text-[#86868b]">비어 있음</div>
+                  <div className="py-10 text-center text-[11px] text-[#86868b]">{t.empty}</div>
                 ) : (
                   col.entries.map((entry) => {
                     const isSelected = col.selectedPath === entry.path
@@ -373,28 +375,28 @@ export function FinderView({
                       onClick={() => onOpenFile(detail.path)}
                       className="inline-flex items-center gap-1 rounded-md bg-[#007aff] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0063e1]"
                     >
-                      <ExternalLink className="w-3 h-3" /> 열기
+                      <ExternalLink className="w-3 h-3" /> {t.open}
                     </button>
                     <button
                       onClick={() => onRevealPath(detail.path)}
                       className="rounded-md border border-black/10 bg-[#f5f5f7] px-2.5 py-1 text-[11px] text-[#1d1d1f] hover:bg-black/5"
                     >
-                      실제 위치
+                      {t.actualLocation}
                     </button>
                   </div>
                 </div>
 
                 <div className="border-t border-[#e5e5ea] pt-3 space-y-1 text-[11px]">
                   <div className="flex justify-between gap-2">
-                    <span className="text-[#86868b]">수정일</span>
+                    <span className="text-[#86868b]">{t.dateModified}</span>
                     <span className="text-[#1d1d1f]">{formatDateTime(detail.modified_at)}</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-[#86868b]">생성일</span>
+                    <span className="text-[#86868b]">{t.dateCreated}</span>
                     <span className="text-[#1d1d1f]">{formatDateTime(detail.created_at)}</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-[#86868b]">위치</span>
+                    <span className="text-[#86868b]">{t.location}</span>
                     <span className="text-[#1d1d1f] truncate max-w-[160px]" title={detail.path}>
                       {detail.path.split(/[\\/]/).slice(-2, -1)[0]}
                     </span>
@@ -403,7 +405,7 @@ export function FinderView({
 
                 {detail.extracted_text && (
                   <div className="border-t border-[#e5e5ea] pt-3 space-y-1.5">
-                    <div className="text-[10px] font-semibold text-[#86868b]">AI 내용 요약</div>
+                    <div className="text-[10px] font-semibold text-[#86868b]">{t.aiSummary}</div>
                     <div className="rounded-lg bg-[#f5f5f7] p-2.5 text-[11px] text-[#3a3a3c] leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap selectable">
                       {detail.extracted_text}
                     </div>
@@ -422,25 +424,25 @@ export function FinderView({
                     onClick={() => toggleSort('name')}
                     className="py-1.5 pl-4 pr-3 font-medium cursor-pointer hover:text-[#1d1d1f]"
                   >
-                    이름 <SortArrow k="name" />
+                    {t.colName} <SortArrow k="name" />
                   </th>
                   <th
                     onClick={() => toggleSort('modified_at')}
                     className="py-1.5 px-3 font-medium cursor-pointer hover:text-[#1d1d1f] w-36"
                   >
-                    수정일 <SortArrow k="modified_at" />
+                    {t.colModified} <SortArrow k="modified_at" />
                   </th>
                   <th
                     onClick={() => toggleSort('size_bytes')}
                     className="py-1.5 px-3 font-medium cursor-pointer hover:text-[#1d1d1f] w-24 text-right"
                   >
-                    크기 <SortArrow k="size_bytes" />
+                    {t.colSize} <SortArrow k="size_bytes" />
                   </th>
                   <th
                     onClick={() => toggleSort('kind')}
                     className="py-1.5 px-3 font-medium cursor-pointer hover:text-[#1d1d1f] w-40 hidden md:table-cell"
                   >
-                    종류 <SortArrow k="kind" />
+                    {t.colKind} <SortArrow k="kind" />
                   </th>
                 </tr>
               </thead>
@@ -561,7 +563,7 @@ export function FinderView({
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
           >
-            {ctxMenu.entry.is_dir ? '열기' : '기본 앱으로 열기'}
+            {ctxMenu.entry.is_dir ? t.open : t.openWithDefaultApp}
           </button>
           {!ctxMenu.entry.path.startsWith('__VIRTUAL__:') && (
             <>
@@ -572,7 +574,7 @@ export function FinderView({
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
               >
-                Finder에서 보기
+                {t.showInFinder}
               </button>
               <button
                 onClick={() => {
@@ -582,7 +584,7 @@ export function FinderView({
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
               >
-                이름 변경
+                {t.rename}
               </button>
               {ctxMenu.entry.is_dir && (
                 <>
@@ -594,7 +596,7 @@ export function FinderView({
                     }}
                     className="w-full px-3 py-1.5 text-left text-[#007aff] hover:bg-[#007aff] hover:text-white"
                   >
-                    AI 폴더 트리에 추가
+                    {t.addToAiTree}
                   </button>
                 </>
               )}

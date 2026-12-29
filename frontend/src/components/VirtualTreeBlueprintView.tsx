@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { formatBytes, formatDateTime } from '../api'
+import { useI18n } from '../i18n'
 import type { EvolutionRunResult, FolderTreeNode, VirtualTreeSnapshot } from '../types'
 import { MacFolderIcon } from './FinderView'
 
@@ -29,16 +30,6 @@ interface Props {
   onNotify: (msg: string, tone?: 'info' | 'error') => void
 }
 
-const SOURCE_LABEL: Record<string, string> = {
-  cluster_llm: 'AI 자율 군집',
-  taxonomy: '프로젝트 연관',
-  existing_folder: '기존 구조',
-  version_history: '버전 이력',
-  duplicate: '중복 사본',
-  review: '검토',
-  project_root: '프로젝트',
-}
-
 export function VirtualTreeBlueprintView({
   snapshot,
   evolutionRuns,
@@ -53,6 +44,7 @@ export function VirtualTreeBlueprintView({
   onJumpRealFolder,
   onNotify,
 }: Props) {
+  const { t } = useI18n()
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({})
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [showEvolutionLog, setShowEvolutionLog] = useState(false)
@@ -78,10 +70,10 @@ export function VirtualTreeBlueprintView({
     try {
       await navigator.clipboard.writeText(snapshot.tree_markdown)
       setCopiedMd(true)
-      onNotify('AI 폴더 트리 구조표(Markdown)를 복사했습니다.')
+      onNotify(t.msgCopiedMd)
       window.setTimeout(() => setCopiedMd(false), 1800)
     } catch {
-      onNotify('복사 실패', 'error')
+      onNotify(t.errCopyFailed, 'error')
     }
   }
 
@@ -121,7 +113,7 @@ export function VirtualTreeBlueprintView({
             </button>
             <span className="text-[11px] text-[#86868b] shrink-0">{node.file_count}</span>
             <span className="text-[10px] rounded-full bg-[#f5f5f7] border border-black/[0.06] px-2 py-0.5 text-[#6e6e73] shrink-0">
-              연관성 {Math.round(node.cohesion_score)}%
+              {t.cohesionBadge(Math.round(node.cohesion_score))}
             </span>
           </div>
 
@@ -132,7 +124,7 @@ export function VirtualTreeBlueprintView({
                 setEditingFolder(node.full_path)
                 setEditValue(node.full_path)
               }}
-              title="가상 폴더명 변경"
+              title={t.renameVirtualFolderTitle}
               className="rounded p-1 text-[#86868b] hover:bg-black/5 hover:text-[#1d1d1f]"
             >
               <Pencil className="w-3 h-3" />
@@ -142,7 +134,7 @@ export function VirtualTreeBlueprintView({
               onClick={() => onOpenVirtualFolder(node.full_path)}
               className="rounded-md bg-[#007aff] px-2 py-0.5 text-[11px] text-white"
             >
-              열기
+              {t.open}
             </button>
           </div>
         </div>
@@ -173,14 +165,14 @@ export function VirtualTreeBlueprintView({
               }}
               className="rounded-md bg-[#007aff] px-2.5 py-1 text-[11px] text-white"
             >
-              저장
+              {t.save}
             </button>
             <button
               type="button"
               onClick={() => setEditingFolder(null)}
               className="text-[11px] text-[#86868b]"
             >
-              취소
+              {t.cancel}
             </button>
           </div>
         )}
@@ -195,11 +187,8 @@ export function VirtualTreeBlueprintView({
       {/* 상단 깔끔한 macOS 스타일 헤더 */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e5ea] pb-4">
         <div>
-          <h2 className="text-[18px] font-semibold text-[#1d1d1f]">AI 폴더 트리 구조표</h2>
-          <p className="text-[12px] text-[#6e6e73] mt-0.5">
-            원본 파일은 옮기지 않고, 아무 데나 둔 파일들을 AI가 프로젝트·작업 연관성으로 묶어 만든
-            가상 폴더 구조입니다.
-          </p>
+          <h2 className="text-[18px] font-semibold text-[#1d1d1f]">{t.aiFolderStructureTitle}</h2>
+          <p className="text-[12px] text-[#6e6e73] mt-0.5">{t.blueprintSubtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -214,7 +203,7 @@ export function VirtualTreeBlueprintView({
                   : 'text-[#6e6e73]'
               }`}
             >
-              프로젝트 + 군집
+              {t.modeHybrid}
             </button>
             <button
               type="button"
@@ -227,7 +216,7 @@ export function VirtualTreeBlueprintView({
               }`}
             >
               {busy && <RefreshCw className="w-3 h-3 animate-spin" />}
-              순수 AI 자율 군집
+              {t.modeAutoCluster}
             </button>
           </div>
 
@@ -237,7 +226,7 @@ export function VirtualTreeBlueprintView({
             onClick={onRunEvolution}
             className="inline-flex items-center gap-1 rounded-lg bg-[#007aff] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#0063e1] disabled:opacity-40"
           >
-            <Sparkles className="w-3.5 h-3.5" /> 지금 진화
+            <Sparkles className="w-3.5 h-3.5" /> {t.evolveNowBtn}
           </button>
 
           <button
@@ -246,7 +235,7 @@ export function VirtualTreeBlueprintView({
             onClick={onAddScanFolder}
             className="inline-flex items-center gap-1 rounded-lg border border-black/10 bg-[#f5f5f7] px-3 py-1.5 text-[12px] font-medium text-[#1d1d1f] hover:bg-black/5"
           >
-            <FolderPlus className="w-3.5 h-3.5 text-[#007aff]" /> 폴더 추가
+            <FolderPlus className="w-3.5 h-3.5 text-[#007aff]" /> {t.addFolderBtn}
           </button>
 
           <button
@@ -256,7 +245,7 @@ export function VirtualTreeBlueprintView({
             className="inline-flex items-center gap-1 rounded-lg border border-black/10 bg-[#f5f5f7] px-3 py-1.5 text-[12px] font-medium text-[#1d1d1f] hover:bg-black/5 disabled:opacity-40"
           >
             {copiedMd ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedMd ? '복사됨' : '구조표 복사'}
+            {copiedMd ? t.copiedBtn : t.copyTableBtn}
           </button>
         </div>
       </div>
@@ -271,12 +260,12 @@ export function VirtualTreeBlueprintView({
             <span className="flex items-center gap-2 min-w-0">
               <Sparkles className="w-3.5 h-3.5 text-[#007aff] shrink-0" />
               <span className="font-semibold text-[#1d1d1f]">
-                AI 자동 진화 {evolutionRuns[0].generation}세대
+                {t.evolutionGenLabel(evolutionRuns[0].generation)}
               </span>
               <span className="text-[#6e6e73] truncate">{evolutionRuns[0].summary}</span>
             </span>
             <span className="text-[11px] text-[#007aff] shrink-0 ml-2">
-              {showEvolutionLog ? '접기' : `변경 내역 (${evolutionRuns[0].changes_count}건)`}
+              {showEvolutionLog ? t.collapse : t.changesCount(evolutionRuns[0].changes_count)}
             </span>
           </button>
 
@@ -286,10 +275,10 @@ export function VirtualTreeBlueprintView({
                 <div key={run.run_id} className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-[#86868b]">
                     <span className="font-semibold text-[#1d1d1f]">
-                      {run.generation}세대 · {run.summary}
+                      {t.genLabel(run.generation)} · {run.summary}
                     </span>
                     <span>
-                      응집도 {Math.round(run.avg_cohesion_before)}% →{' '}
+                      {t.cohesionWord} {Math.round(run.avg_cohesion_before)}% →{' '}
                       <strong className="text-[#007aff]">{Math.round(run.avg_cohesion_after)}%</strong> ·{' '}
                       {formatDateTime(run.created_at)}
                     </span>
@@ -303,10 +292,10 @@ export function VirtualTreeBlueprintView({
                         <div className="min-w-0">
                           <span className="font-medium text-[#1d1d1f]">
                             {ch.kind === 'rehome'
-                              ? '재배치'
+                              ? t.changeRehome
                               : ch.kind === 'merge'
-                                ? '폴더 병합'
-                                : '폴더 분화'}
+                                ? t.changeMerge
+                                : t.changeSplit}
                             : {ch.title}
                           </span>
                           <span className="text-[#6e6e73] ml-2">{ch.reason}</span>
@@ -326,24 +315,22 @@ export function VirtualTreeBlueprintView({
 
       {!snapshot || snapshot.total_files === 0 ? (
         <div className="rounded-2xl border border-dashed border-black/15 bg-[#f5f5f7]/60 p-12 text-center space-y-3">
-          <p className="text-sm font-medium text-[#1d1d1f]">아직 분석된 파일이 없습니다</p>
-          <p className="text-xs text-[#6e6e73]">
-            내 PC 폴더를 추가 스캔하거나 데모 파일로 AI 폴더 트리를 바로 만들어 보세요.
-          </p>
+          <p className="text-sm font-medium text-[#1d1d1f]">{t.noAnalyzedFiles}</p>
+          <p className="text-xs text-[#6e6e73]">{t.noAnalyzedFilesDesc}</p>
           <div className="flex justify-center gap-2 pt-1">
             <button
               type="button"
               onClick={onAddScanFolder}
               className="rounded-lg border border-black/10 bg-white px-4 py-1.5 text-xs font-medium text-[#1d1d1f]"
             >
-              폴더 스캔
+              {t.scanFolderBtn}
             </button>
             <button
               type="button"
               onClick={onRunDemo}
               className="rounded-lg bg-[#007aff] px-4 py-1.5 text-xs font-medium text-white"
             >
-              데모로 체험하기
+              {t.tryDemoBtn}
             </button>
           </div>
         </div>
@@ -366,14 +353,14 @@ export function VirtualTreeBlueprintView({
             <table className="w-full text-left border-collapse text-[12px]">
               <thead className="bg-[#f5f5f7] border-b border-[#e5e5ea] text-[11px] text-[#6e6e73] whitespace-nowrap">
                 <tr>
-                  <th className="py-2 pl-4 pr-3 font-semibold">프로젝트</th>
-                  <th className="py-2 px-3 font-semibold">AI 폴더 경로</th>
-                  <th className="py-2 px-3 font-semibold">방식</th>
-                  <th className="py-2 px-3 font-semibold text-right">파일 수</th>
-                  <th className="py-2 px-3 font-semibold text-right">용량</th>
-                  <th className="py-2 px-3 font-semibold w-28">작업 연관성</th>
-                  <th className="py-2 px-3 font-semibold">AI 설계 근거</th>
-                  <th className="py-2 pr-4 pl-2 font-semibold text-right">탐색</th>
+                  <th className="py-2 pl-4 pr-3 font-semibold">{t.thProject}</th>
+                  <th className="py-2 px-3 font-semibold">{t.thAiFolderPath}</th>
+                  <th className="py-2 px-3 font-semibold">{t.thMethod}</th>
+                  <th className="py-2 px-3 font-semibold text-right">{t.thFiles}</th>
+                  <th className="py-2 px-3 font-semibold text-right">{t.thSize}</th>
+                  <th className="py-2 px-3 font-semibold w-28">{t.thCohesion}</th>
+                  <th className="py-2 px-3 font-semibold">{t.thRationale}</th>
+                  <th className="py-2 pr-4 pl-2 font-semibold text-right">{t.thBrowse}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f3]">
@@ -395,7 +382,7 @@ export function VirtualTreeBlueprintView({
                           {row.folder_path}
                         </td>
                         <td className="py-2 px-3 text-[11px] text-[#6e6e73] whitespace-nowrap">
-                          {SOURCE_LABEL[row.source_type] ?? row.source_type}
+                          {t.sourceLabels[row.source_type] ?? row.source_type}
                         </td>
                         <td className="py-2 px-3 text-right font-semibold text-[#1d1d1f]">
                           {row.file_count}
@@ -428,7 +415,7 @@ export function VirtualTreeBlueprintView({
                             }}
                             className="rounded-md bg-[#007aff] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0063e1]"
                           >
-                            열기
+                            {t.open}
                           </button>
                         </td>
                       </tr>
@@ -446,7 +433,7 @@ export function VirtualTreeBlueprintView({
                                     {mf.filename}
                                   </div>
                                   <div className="text-[10px] font-mono text-[#86868b] truncate">
-                                    실제 위치: {mf.source_path}
+                                    {t.actualPathPrefix} {mf.source_path}
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
@@ -455,14 +442,14 @@ export function VirtualTreeBlueprintView({
                                     onClick={() => onOpenFile(mf.source_path)}
                                     className="inline-flex items-center gap-1 rounded bg-[#007aff] px-2 py-0.5 text-[11px] text-white"
                                   >
-                                    <ExternalLink className="w-3 h-3" /> 열기
+                                    <ExternalLink className="w-3 h-3" /> {t.open}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => onJumpRealFolder(mf.parent_dir, mf.source_path)}
                                     className="rounded border border-black/10 bg-[#f5f5f7] px-2 py-0.5 text-[11px] text-[#1d1d1f]"
                                   >
-                                    실제 폴더
+                                    {t.actualFolderBtn}
                                   </button>
                                 </div>
                               </div>

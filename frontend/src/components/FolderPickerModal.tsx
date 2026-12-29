@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { ArrowUp, Folder, X } from 'lucide-react'
+import { ArrowUp, X } from 'lucide-react'
 import { api } from '../api'
+import { useI18n } from '../i18n'
 import type { BrowseResponse } from '../types'
+import { MacFolderIcon } from './FinderView'
 
 interface Props {
   open: boolean
@@ -12,6 +14,7 @@ interface Props {
 }
 
 export function FolderPickerModal({ open, title, initialPath, onSelect, onClose }: Props) {
+  const { t } = useI18n()
   const [data, setData] = useState<BrowseResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -23,7 +26,7 @@ export function FolderPickerModal({ open, title, initialPath, onSelect, onClose 
       const res = await api.browse(target)
       setData(res)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '폴더를 불러올 수 없습니다.')
+      setError(e instanceof Error ? e.message : t.errLoadFolder)
     } finally {
       setLoading(false)
     }
@@ -31,82 +34,88 @@ export function FolderPickerModal({ open, title, initialPath, onSelect, onClose 
 
   useEffect(() => {
     if (open) {
-      loadPath(initialPath || undefined)
+      void loadPath(initialPath || undefined)
     }
   }, [open, initialPath])
 
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <div>
-            <h3 className="text-base font-semibold text-white">{title}</h3>
-            <p className="text-xs text-slate-400 font-mono mt-0.5 truncate max-w-lg">
-              {data?.current ?? '불러오는 중...'}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl rounded-2xl border border-black/10 bg-white shadow-2xl overflow-hidden text-[#1d1d1f]">
+        <div className="flex items-center justify-between border-b border-[#e5e5ea] bg-[#fbfbfd] px-5 py-3.5">
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold text-[#1d1d1f] truncate">{title}</h3>
+            <p className="text-[11px] text-[#86868b] font-mono mt-0.5 truncate max-w-lg">
+              {data?.current ?? t.loading}
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-lg p-1.5 text-[#86868b] hover:bg-black/5 hover:text-[#1d1d1f]"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-4">
           <div className="flex items-center gap-2 mb-3">
             <button
+              type="button"
               disabled={!data?.parent || loading}
-              onClick={() => data?.parent && loadPath(data.parent)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              onClick={() => data?.parent && void loadPath(data.parent)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d1d1d6] bg-[#f5f5f7] px-3 py-1.5 text-xs text-[#1d1d1f] hover:bg-black/5 disabled:opacity-40"
             >
-              <ArrowUp className="w-3.5 h-3.5" /> 상위 폴더
+              <ArrowUp className="w-3.5 h-3.5" /> {t.parentFolder}
             </button>
             <button
-              onClick={() => loadPath(undefined)}
-              className="rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+              type="button"
+              onClick={() => void loadPath(undefined)}
+              className="rounded-lg border border-[#d1d1d6] bg-[#f5f5f7] px-3 py-1.5 text-xs text-[#1d1d1f] hover:bg-black/5"
             >
-              홈 디렉토리
+              {t.homeDirectory}
             </button>
           </div>
 
           {error && (
-            <div className="mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-600">
               {error}
             </div>
           )}
 
-          <div className="h-72 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60 divide-y divide-slate-800/60">
+          <div className="h-72 overflow-y-auto rounded-xl border border-[#e5e5ea] bg-white divide-y divide-[#f0f0f3]">
             {loading && (
-              <div className="p-6 text-center text-sm text-slate-400">디렉토리 탐색 중...</div>
+              <div className="p-6 text-center text-xs text-[#86868b]">{t.browsingDirs}</div>
             )}
             {!loading && data?.directories.length === 0 && (
-              <div className="p-6 text-center text-sm text-slate-500">하위 폴더가 없습니다.</div>
+              <div className="p-6 text-center text-xs text-[#86868b]">{t.noSubfolders}</div>
             )}
             {!loading &&
               data?.directories.map((dir) => (
                 <button
+                  type="button"
                   key={dir.path}
-                  onClick={() => loadPath(dir.path)}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-200 hover:bg-indigo-500/10 transition"
+                  onClick={() => void loadPath(dir.path)}
+                  className="w-full flex items-center gap-2.5 px-4 py-2 text-left text-[13px] text-[#1d1d1f] hover:bg-[#007aff]/10 transition"
                 >
-                  <Folder className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <MacFolderIcon size={16} />
                   <span className="truncate">{dir.name}</span>
                 </button>
               ))}
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3 bg-slate-900/90">
+        <div className="flex items-center justify-end gap-2 border-t border-[#e5e5ea] px-5 py-3 bg-[#fbfbfd]">
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg px-4 py-2 text-xs font-medium text-slate-400 hover:text-white"
+            className="rounded-lg px-4 py-1.5 text-xs font-medium text-[#6e6e73] hover:bg-black/5 hover:text-[#1d1d1f]"
           >
-            취소
+            {t.cancel}
           </button>
           <button
+            type="button"
             disabled={!data?.current}
             onClick={() => {
               if (data?.current) {
@@ -114,9 +123,9 @@ export function FolderPickerModal({ open, title, initialPath, onSelect, onClose 
                 onClose()
               }
             }}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+            className="rounded-lg bg-[#007aff] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0063e1] disabled:opacity-40"
           >
-            이 폴더 선택
+            {t.selectThisFolder}
           </button>
         </div>
       </div>

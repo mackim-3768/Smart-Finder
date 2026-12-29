@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { api } from './api'
+import { useI18n } from './i18n'
 import { FinderView, MacFolderIcon, type FinderViewMode } from './components/FinderView'
 import { FolderPickerModal } from './components/FolderPickerModal'
 import { RagSearchBar } from './components/RagSearchBar'
@@ -34,6 +35,7 @@ import type {
 type ActiveScreen = 'finder' | 'blueprint'
 
 export function App() {
+  const { setLang, t } = useI18n()
   const [screen, setScreen] = useState<ActiveScreen>('finder')
   const [profile, setProfile] = useState<'work' | 'personal'>('work')
   const [health, setHealth] = useState<HealthResponse | null>(null)
@@ -104,7 +106,7 @@ export function App() {
         })
       }
     } catch (e) {
-      notify(e instanceof Error ? e.message : '폴더를 열 수 없습니다.', 'error')
+      notify(e instanceof Error ? e.message : t.errOpenFolder, 'error')
     }
   }
 
@@ -119,6 +121,9 @@ export function App() {
       ])
       setHealth(h)
       setSettings(st)
+      if (st.language === 'en' || st.language === 'ko') {
+        setLang(st.language)
+      }
       setFavorites(fav.favorites.filter((f) => f.id !== 'organized'))
       setDrives(fav.drives)
       setVirtualTree(vt)
@@ -133,7 +138,7 @@ export function App() {
         await loadDirectory(initialDir, activeProfile, { pushHistory: navHistory.length === 0 })
       }
     } catch (e) {
-      notify(e instanceof Error ? e.message : '백엔드 연결 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errBackendConnect, 'error')
     }
   }
 
@@ -218,9 +223,9 @@ export function App() {
       const [h, vt] = await Promise.all([api.health(profile), api.getVirtualTree(profile)])
       setHealth(h)
       setVirtualTree(vt)
-      notify(`AI 폴더 트리 반영 완료 (${res.scan_summary.total_indexed}개 파일)`)
+      notify(t.msgIndexed(res.scan_summary.total_indexed))
     } catch (e) {
-      notify(e instanceof Error ? e.message : '인덱싱 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errIndexFailed, 'error')
     } finally {
       setBusy(false)
     }
@@ -239,9 +244,9 @@ export function App() {
       if (listing?.is_virtual) {
         await loadDirectory(listing.current, profile, { pushHistory: false })
       }
-      notify(`AI 폴더 트리 갱신 완료 (${vt.total_folders}개 폴더 · 원본 이동 없음)`)
+      notify(t.msgTreeRebuilt(vt.total_folders))
     } catch (e) {
-      notify(e instanceof Error ? e.message : '트리 생성 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errTreeFailed, 'error')
     } finally {
       setBusy(false)
     }
@@ -259,7 +264,7 @@ export function App() {
       }
       notify(res.evolution.summary)
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'AI 진화 실행 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errEvolutionFailed, 'error')
     } finally {
       setBusy(false)
     }
@@ -279,9 +284,9 @@ export function App() {
       setHealth(h)
       setFavorites(fav.favorites.filter((f) => f.id !== 'organized'))
       await loadDirectory('__VIRTUAL__:', profile, { pushHistory: true })
-      notify(`데모 파일 ${vt.total_files}개를 AI 폴더 트리에 정리했습니다 (원본 무이동)`)
+      notify(t.msgDemoCreated(vt.total_files))
     } catch (e) {
-      notify(e instanceof Error ? e.message : '데모 생성 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errDemoFailed, 'error')
     } finally {
       setBusy(false)
     }
@@ -290,14 +295,14 @@ export function App() {
   const handleRenameVirtualFolder = async (oldFolder: string, newFolder: string) => {
     const vt = await api.renameVirtualFolder(profile, oldFolder, newFolder)
     setVirtualTree(vt)
-    notify(`가상 폴더명을 '${newFolder}'(으)로 변경했습니다.`)
+    notify(t.msgVirtualRenamed(newFolder))
   }
 
   const handleOpenFile = async (p: string) => {
     try {
       await api.openPath(p)
     } catch (e) {
-      notify(e instanceof Error ? e.message : '파일 열기 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errOpenFile, 'error')
     }
   }
 
@@ -305,8 +310,17 @@ export function App() {
     try {
       await api.revealPath(p)
     } catch (e) {
-      notify(e instanceof Error ? e.message : '위치 열기 실패', 'error')
+      notify(e instanceof Error ? e.message : t.errRevealPath, 'error')
     }
+  }
+
+  const getFavLabel = (fav: FinderFavorite) => {
+    if (fav.id === 'home') return t.favHome
+    if (fav.id === 'desktop') return t.favDesktop
+    if (fav.id === 'downloads') return t.favDownloads
+    if (fav.id === 'documents') return t.favDocuments
+    if (fav.id === 'demo') return t.favDemo
+    return fav.label
   }
 
   const renderFavIcon = (icon: string) => {
@@ -320,8 +334,10 @@ export function App() {
 
   const titleText =
     screen === 'blueprint'
-      ? 'AI 폴더 구조표'
-      : listing?.breadcrumbs[listing.breadcrumbs.length - 1]?.name || 'Finder'
+      ? t.aiFolderStructureTitle
+      : listing?.current === '__VIRTUAL__:'
+        ? t.allAiFolders
+        : listing?.breadcrumbs[listing.breadcrumbs.length - 1]?.name || 'Smart Finder'
 
   return (
     <div className="h-screen w-screen flex bg-white text-[#1d1d1f] overflow-hidden">
@@ -333,7 +349,9 @@ export function App() {
         <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-4 text-[13px]">
           {/* 섹션 1: AI가 프로젝트/작업 연관성으로 자동 생성한 가상 폴더 */}
           <div>
-            <div className="px-2.5 mb-1 text-[11px] font-semibold text-[#86868b]">AI 폴더</div>
+            <div className="px-2.5 mb-1 text-[11px] font-semibold text-[#86868b]">
+              {t.aiFolders}
+            </div>
             <div className="space-y-0.5">
               <button
                 type="button"
@@ -346,7 +364,7 @@ export function App() {
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <FolderTree className="w-4 h-4 text-[#007aff] shrink-0" />
-                  <span className="truncate">구조표</span>
+                  <span className="truncate">{t.structureTable}</span>
                 </span>
                 {virtualTree && virtualTree.total_folders > 0 && (
                   <span className="text-[11px] text-[#86868b]">{virtualTree.total_folders}</span>
@@ -364,7 +382,7 @@ export function App() {
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Sparkles className="w-4 h-4 text-[#007aff] shrink-0" />
-                  <span className="truncate">전체 AI 폴더</span>
+                  <span className="truncate">{t.allAiFolders}</span>
                 </span>
               </button>
 
@@ -395,11 +413,13 @@ export function App() {
 
           {/* 섹션 2: 위치 (macOS Finder 그대로!) */}
           <div>
-            <div className="px-2.5 mb-1 text-[11px] font-semibold text-[#86868b]">위치</div>
+            <div className="px-2.5 mb-1 text-[11px] font-semibold text-[#86868b]">
+              {t.locations}
+            </div>
             <div className="space-y-0.5">
               {favorites.map((fav) => {
                 const active = screen === 'finder' && listing?.current === fav.path
-                const label = fav.id === 'demo' ? '데모' : fav.label
+                const label = getFavLabel(fav)
                 return (
                   <button
                     key={fav.id}
@@ -442,10 +462,10 @@ export function App() {
             <Loader2 className="w-3 h-3 text-[#007aff] animate-spin shrink-0" />
             <span className="truncate">
               {syncInfo.phase === 'evolving'
-                ? 'AI 폴더 진화 중...'
+                ? t.evolvingAiFolders
                 : syncInfo.phase === 'building_tree'
-                  ? 'AI 폴더 구성 중...'
-                  : `${syncInfo.current_dir || '폴더'} 분석 중 (${syncInfo.indexed_files})`}
+                  ? t.buildingAiFolders
+                  : t.analyzingFolder(syncInfo.current_dir, syncInfo.indexed_files)}
             </span>
           </div>
         )}
@@ -461,7 +481,7 @@ export function App() {
                 type="button"
                 onClick={handleBack}
                 disabled={navIdx <= 0}
-                title="뒤로"
+                title={t.back}
                 className="rounded-md p-1 text-[#1d1d1f] hover:bg-black/[0.06] disabled:opacity-25"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -470,7 +490,7 @@ export function App() {
                 type="button"
                 onClick={handleForward}
                 disabled={navIdx >= navHistory.length - 1}
-                title="앞으로"
+                title={t.forward}
                 className="rounded-md p-1 text-[#1d1d1f] hover:bg-black/[0.06] disabled:opacity-25"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -484,9 +504,9 @@ export function App() {
             <div className="inline-flex items-center rounded-lg border border-black/10 bg-black/[0.03] p-0.5">
               {(
                 [
-                  ['icons', LayoutGrid, '아이콘 보기'],
-                  ['list', List, '목록 보기'],
-                  ['columns', Columns3, '컬럼 보기'],
+                  ['icons', LayoutGrid, t.viewIcons],
+                  ['list', List, t.viewList],
+                  ['columns', Columns3, t.viewColumns],
                 ] as [FinderViewMode, typeof List, string][]
               ).map(([vm, Icon, tip]) => (
                 <button
@@ -510,7 +530,7 @@ export function App() {
 
             <button
               type="button"
-              title="AI 폴더 트리 구조표"
+              title={t.aiFolderStructureTitle}
               onClick={() => setScreen(screen === 'blueprint' ? 'finder' : 'blueprint')}
               className={`rounded-lg border p-1.5 transition ${
                 screen === 'blueprint'
@@ -525,7 +545,7 @@ export function App() {
             <div ref={moreRef} className="relative">
               <button
                 type="button"
-                title="더보기"
+                title={t.more}
                 onClick={() => setMoreMenuOpen((v) => !v)}
                 className="rounded-lg border border-black/10 bg-black/[0.03] p-1.5 text-[#6e6e73] hover:text-[#1d1d1f]"
               >
@@ -533,7 +553,7 @@ export function App() {
               </button>
 
               {moreMenuOpen && (
-                <div className="absolute right-0 top-9 z-50 w-52 rounded-xl border border-black/10 bg-white/95 backdrop-blur-xl shadow-xl py-1 text-[12px] text-[#1d1d1f]">
+                <div className="absolute right-0 top-9 z-50 w-56 rounded-xl border border-black/10 bg-white/95 backdrop-blur-xl shadow-xl py-1 text-[12px] text-[#1d1d1f]">
                   <button
                     type="button"
                     onClick={() => {
@@ -542,18 +562,18 @@ export function App() {
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    AI 폴더 지금 진화시키기
+                    {t.evolveNowMenu}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setMoreMenuOpen(false)
                       void api.triggerAutoSync({ profile, mode: virtualTree?.mode ?? 'hybrid' })
-                      notify('내 PC 폴더(다운로드·데스크탑·문서)를 백그라운드에서 다시 분석합니다.')
+                      notify(t.msgRescanStarted)
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    지금 내 PC 폴더 전체 재분석
+                    {t.rescanPcMenu}
                   </button>
                   <button
                     type="button"
@@ -563,7 +583,7 @@ export function App() {
                     }}
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    <FolderPlus className="w-3.5 h-3.5" /> 폴더 추가해서 자동 감시
+                    <FolderPlus className="w-3.5 h-3.5" /> {t.addWatchFolderMenu}
                   </button>
                   {listing?.current && !listing.is_virtual && (
                     <button
@@ -574,7 +594,7 @@ export function App() {
                       }}
                       className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                     >
-                      현재 폴더 AI 트리에 추가
+                      {t.addCurrentToTreeMenu}
                     </button>
                   )}
                   <button
@@ -588,8 +608,8 @@ export function App() {
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
                     {virtualTree?.mode === 'auto_cluster'
-                      ? 'Hybrid 트리 모드로 전환'
-                      : '순수 AI 자율 군집으로 재설계'}
+                      ? t.switchToHybridMenu
+                      : t.switchToAutoClusterMenu}
                   </button>
                   <div className="my-1 border-t border-black/10" />
                   <button
@@ -607,7 +627,7 @@ export function App() {
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    숨김 파일 {showHidden ? '가리기' : '보기'}
+                    {showHidden ? t.hideHiddenFiles : t.showHiddenFiles}
                   </button>
                   <button
                     type="button"
@@ -617,7 +637,9 @@ export function App() {
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    프로필 전환 ({profile === 'work' ? '회사 → 개인' : '개인 → 회사'})
+                    {profile === 'work'
+                      ? t.switchProfileWorkToPersonal
+                      : t.switchProfilePersonalToWork}
                   </button>
                   <button
                     type="button"
@@ -627,7 +649,7 @@ export function App() {
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    데모 파일셋으로 체험
+                    {t.tryDemoMenu}
                   </button>
                   <div className="my-1 border-t border-black/10" />
                   <button
@@ -638,7 +660,7 @@ export function App() {
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
-                    설정 (Ollama · 분류 규칙)...
+                    {t.settingsMenu}
                   </button>
                 </div>
               )}
@@ -732,14 +754,14 @@ export function App() {
       {/* 폴더 추가 스캔 모달 */}
       <FolderPickerModal
         open={scanPickerOpen}
-        title="AI 가상 폴더 트리에 추가할 폴더 선택 (원본 파일 이동 없음)"
+        title={t.scanPickerTitle}
         onSelect={(selected) => {
           void api.triggerAutoSync({
             profile,
             extra_dirs: [selected],
             mode: virtualTree?.mode ?? 'hybrid',
           })
-          notify(`'${selected.split(/[\\/]/).pop()}' 폴더를 자동 감시에 추가하고 백그라운드 분석을 시작했습니다.`)
+          notify(t.msgWatchFolderAdded(selected.split(/[\\/]/).pop() || selected))
         }}
         onClose={() => setScanPickerOpen(false)}
       />
@@ -751,7 +773,7 @@ export function App() {
         onSave={async (updated) => {
           const saved = await api.saveSettings(profile, updated)
           setSettings(saved)
-          notify('설정이 저장되었습니다.')
+          notify(t.msgSettingsSaved)
         }}
         onClose={() => setSettingsOpen(false)}
       />

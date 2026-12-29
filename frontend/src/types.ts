@@ -37,8 +37,11 @@ export interface AIProviderConfig {
   vector_backend: 'sqlite_numpy' | 'lancedb'
 }
 
+export type AppLanguage = 'en' | 'ko'
+
 export interface TidySettings {
   profile: string
+  language?: AppLanguage
   auto_threshold: number
   review_folder: string
   enable_filename_standardization: boolean
