@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from sklearn.cluster import AgglomerativeClustering, HDBSCAN
+from sklearn.cluster import AgglomerativeClustering, HDBSCAN, MiniBatchKMeans
 
 from .config import CategoryRule, HybridWeights, TidySettings
 from .db import ProfileDatabase
@@ -251,7 +251,7 @@ def _cluster_unassigned_files(
     records: list[FileRecord],
     vectors: dict[str, np.ndarray],
 ) -> dict[int, list[FileRecord]]:
-    """HDBSCAN (소규모 시 Agglomerative 코사인 군집 폴백)으로 유사 파일 자동 그룹화."""
+    """HDBSCAN (대규모 시 MiniBatchKMeans, 소규모 시 Agglomerative 폴백)으로 유사 파일 자동 그룹화."""
     if len(records) < 2:
         return {}
 
@@ -261,7 +261,19 @@ def _cluster_unassigned_files(
     mat_norm = mat / norms
 
     labels: np.ndarray
-    if len(records) >= 5:
+    if len(records) > 600:
+        # 10,000개 규모에서도 O(N·K) 초고속 동작 (Agglomerative O(N^2) 메모리 폭발 방지)
+        try:
+            k = min(36, max(8, len(records) // 45))
+            km = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=512, n_init="auto")
+            raw_labels = km.fit_predict(mat_norm)
+            counts: dict[int, int] = {}
+            for lb in raw_labels:
+                counts[int(lb)] = counts.get(int(lb), 0) + 1
+            labels = np.array([int(lb) if counts[int(lb)] >= 2 else -1 for lb in raw_labels])
+        except Exception:
+            labels = np.full(len(records), -1)
+    elif len(records) >= 5:
         try:
             clusterer = HDBSCAN(min_cluster_size=2, min_samples=1, metric="euclidean")
             labels = clusterer.fit_predict(mat_norm)
@@ -271,7 +283,7 @@ def _cluster_unassigned_files(
         labels = np.full(len(records), -1)
 
     # HDBSCAN이 소규모 데이터에서 모두 노이즈(-1)로 둔 경우 코사인 거리 기반 계층 군집으로 보완
-    if int(np.max(labels)) < 0 and len(records) >= 2:
+    if int(np.max(labels)) < 0 and 2 <= len(records) <= 600:
         sim_matrix = np.clip(mat_norm @ mat_norm.T, -1.0, 1.0)
         dist_matrix = np.maximum(0.0, 1.0 - sim_matrix)
         try:

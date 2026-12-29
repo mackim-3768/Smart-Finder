@@ -301,7 +301,14 @@ def index_directory_for_rag(
     recursive: bool = True,
 ) -> dict:
     """Finder에서 현재 보고 있는 폴더의 파일 내용을 변경 없이 RAG 인덱싱."""
-    records, summary = scan_directory(directory, settings, db, recursive=recursive)
+    records, summary = scan_directory(
+        directory,
+        settings,
+        db,
+        recursive=recursive,
+        max_files=10000,
+        include_git_projects=True,
+    )
     embedder = EmbeddingEngine(settings.ai, settings.safety)
     _, emb_backend = ensure_embeddings(records, db, embedder)
     summary.embedding_backend_used = emb_backend

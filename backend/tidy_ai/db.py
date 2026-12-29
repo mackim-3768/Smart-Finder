@@ -379,7 +379,7 @@ class ProfileDatabase:
             ).fetchall()
         return [self._row_to_file(r) for r in rows]
 
-    def list_recent_files(self, limit: int = 800) -> list[FileRecord]:
+    def list_recent_files(self, limit: int = 10000) -> list[FileRecord]:
         """최근 수정된 상위 N개 파일만 조회 (대용량 DB에서도 빠른 가상 트리/검색 보장)."""
         with self.connect() as conn:
             rows = conn.execute(
@@ -476,6 +476,26 @@ class ProfileDatabase:
                 if not Path(rec.path).exists():
                     conn.execute("DELETE FROM files WHERE id = ?", (rec.id,))
                     removed += 1
+        return removed
+
+    def prune_hidden_files(self) -> int:
+        """숨김 캐시 디렉토리(.agent-browser, .android 등) 및 숨김 파일 찌꺼기 레코드 일괄 정리."""
+        from .safety import is_hidden_cache_path
+
+        removed = 0
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, path FROM files").fetchall()
+            stale_ids = [
+                row["id"] for row in rows if is_hidden_cache_path(Path(row["path"]))
+            ]
+            if stale_ids:
+                chunk_size = 500
+                for i in range(0, len(stale_ids), chunk_size):
+                    chunk = stale_ids[i : i + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM embeddings WHERE file_id IN ({placeholders})", chunk)
+                    conn.execute(f"DELETE FROM files WHERE id IN ({placeholders})", chunk)
+                removed = len(stale_ids)
         return removed
 
     # ---------- Embeddings ----------

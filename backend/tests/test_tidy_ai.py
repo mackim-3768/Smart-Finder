@@ -803,3 +803,85 @@ def test_continuous_folder_evolution(tmp_path: Path, isolated_data_dir: Path) ->
     # 진화 이력이 DB에 기록됨
     hist = list_evolution_history(db)
     assert len(hist) == 1 and hist[0].generation == 1
+
+
+def test_git_project_folder_large_file_hidden_and_tokenizer(
+    tmp_path: Path, isolated_data_dir: Path
+) -> None:
+    """Git 저장소 폴더 단위 그룹화, 대용량 메타데이터 인덱싱, 숨김 캐시 정리, tokenizer.json 오탐 방지 검증."""
+    from tidy_ai.safety import is_sensitive_file
+    from tidy_ai.scanner import scan_directory
+    from tidy_ai.virtual_tree import build_virtual_tree
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+
+    # 1) Git 프로젝트 폴더 (내부에 소스 파일 10개 + README + 원격 URL 자격증명)
+    repo = root / "Exynos-Validator"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://alice:supersecret_token@github.com/org/Exynos-Validator.git\n',
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text(
+        "# Exynos Validator\nSamsung Exynos AI Portal SDK validation suite.\n",
+        encoding="utf-8",
+    )
+    src_dir = repo / "src"
+    src_dir.mkdir()
+    for i in range(10):
+        (src_dir / f"mod_{i}.py").write_text(f"def fn_{i}(): return {i}\n", encoding="utf-8")
+
+    # 2) 숨김 캐시 디렉토리 (스캔에서 완전 제외되어야 함)
+    hidden_cache = root / ".agent-browser"
+    hidden_cache.mkdir()
+    (hidden_cache / "cache.json").write_text('{"x": 1}', encoding="utf-8")
+
+    # 3) AI 모델 tokenizer.json (민감 파일 오탐 X) vs token.json (민감 파일 O)
+    (root / "tokenizer.json").write_text('{"model": "bpe"}', encoding="utf-8")
+    (root / "token.json").write_text('{"access_token": "abc"}', encoding="utf-8")
+    assert not is_sensitive_file(root / "tokenizer.json")
+    assert is_sensitive_file(root / "token.json")
+
+    # 4) 대용량 파일 (설정 max_file_size_mb=1 초과 -> 메타데이터로 인덱싱되어야 함)
+    big_dmg = root / "Exynos_SDK_Installer.dmg"
+    big_dmg.write_bytes(b"0" * (1024 * 1024 + 4096))
+
+    db = ProfileDatabase("work")
+    settings = db.load_settings()
+    settings.ai.ocr_enabled = False
+    settings.safety.max_file_size_mb = 1
+
+    # Zero-Move 스캔 (include_git_projects=True)
+    records, _ = scan_directory(root, settings, db, recursive=True, include_git_projects=True)
+    by_name = {r.filename: r for r in records}
+
+    # Git 저장소는 내부 mod_0.py 등을 풀지 않고 폴더 1건으로만 등록!
+    assert "Exynos-Validator" in by_name
+    assert by_name["Exynos-Validator"].mime_group == "git_project"
+    assert by_name["Exynos-Validator"].is_readonly_source is True
+    assert "supersecret_token" not in by_name["Exynos-Validator"].extracted_text
+    assert "mod_0.py" not in by_name
+
+    # 숨김 캐시 폴더 및 token.json은 제외, tokenizer.json과 대용량 .dmg는 포함!
+    assert "cache.json" not in by_name
+    assert "token.json" not in by_name
+    assert "tokenizer.json" in by_name
+    assert "Exynos_SDK_Installer.dmg" in by_name
+    assert by_name["Exynos_SDK_Installer.dmg"].extraction_method == "large_file_metadata"
+
+    # 가상 폴더 트리 및 Finder API에서 Git 프로젝트가 is_dir=True, kind="Git Project"로 노출되는지 검증
+    from tidy_ai.server import app
+
+    snap = build_virtual_tree(settings, db, mode="hybrid", max_files=10000)
+    proj_map = next(m for m in snap.mappings if m.filename == "Exynos-Validator")
+    client = TestClient(app)
+    resp = client.get(
+        "/api/virtual-tree/folder",
+        params={"profile": "work", "folder": proj_map.virtual_folder},
+    )
+    assert resp.status_code == 200
+    entries = {e["name"]: e for e in resp.json()["entries"]}
+    assert entries["Exynos-Validator"]["is_dir"] is True
+    assert entries["Exynos-Validator"]["kind"] == "Git Project"
+

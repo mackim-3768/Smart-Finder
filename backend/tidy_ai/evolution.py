@@ -30,7 +30,7 @@ from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sklearn.cluster import AgglomerativeClustering
+from sklearn.cluster import AgglomerativeClustering, MiniBatchKMeans
 
 from .config import TidySettings
 from .db import ProfileDatabase, utc_now_iso
@@ -77,13 +77,13 @@ class EvolutionRunResult(BaseModel):
 def _compute_folder_centroids(
     mappings: list[VirtualFileMapping],
     vectors: dict[str, np.ndarray],
-) -> dict[str, tuple[np.ndarray, list[np.ndarray], set[str]]]:
-    """폴더별 (대표 중심 벡터, 개별 문서 벡터 리스트, 대표 키워드 집합) 구축."""
+) -> dict[str, tuple[np.ndarray, np.ndarray, set[str]]]:
+    """폴더별 (대표 중심 벡터, 정규화 대표 벡터 행렬(최대 64개), 대표 키워드 집합) 구축."""
     grouped: dict[str, list[VirtualFileMapping]] = {}
     for m in mappings:
         grouped.setdefault(m.virtual_folder, []).append(m)
 
-    result: dict[str, tuple[np.ndarray, list[np.ndarray], set[str]]] = {}
+    result: dict[str, tuple[np.ndarray, np.ndarray, set[str]]] = {}
     for folder, members in grouped.items():
         vecs = [vectors[m.file_id] for m in members if m.file_id in vectors and vectors[m.file_id].size > 0]
         if not vecs:
@@ -92,14 +92,20 @@ def _compute_folder_centroids(
         vecs = [v for v in vecs if v.shape[0] == dim]
         if not vecs:
             continue
-        centroid = np.mean(np.stack(vecs, axis=0), axis=0).astype(np.float32)
-        norm = float(np.linalg.norm(centroid))
-        if norm > 1e-8:
-            centroid /= norm
+        mat = np.stack(vecs, axis=0).astype(np.float32)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        norms[norms < 1e-8] = 1.0
+        mat_norm = mat / norms
+        centroid = np.mean(mat_norm, axis=0).astype(np.float32)
+        c_norm = float(np.linalg.norm(centroid))
+        if c_norm > 1e-8:
+            centroid /= c_norm
+        # 대표 샘플 최대 64개 행렬로 KNN 벡터화 (10,000개 규모에서도 초고속)
+        sample_mat = mat_norm[:64] if mat_norm.shape[0] > 64 else mat_norm
         kws: set[str] = set()
-        for m in members:
+        for m in members[:200]:
             kws.update(k.lower() for k in m.keywords[:6])
-        result[folder] = (centroid, vecs, kws)
+        result[folder] = (centroid, sample_mat, kws)
     return result
 
 
@@ -116,15 +122,23 @@ def _score_against_folder(
     m: VirtualFileMapping,
     fvec: np.ndarray,
     centroid: np.ndarray,
-    member_vecs: list[np.ndarray],
+    member_mat: np.ndarray,
     folder_kws: set[str],
 ) -> float:
     if fvec.shape != centroid.shape:
         return 0.0
-    c_sim = max(0.0, cosine_similarity(fvec, centroid))
-    # Leave-one-out 효과를 근사: 상위 3개 이웃 평균
-    sims = sorted((max(0.0, cosine_similarity(fvec, mv)) for mv in member_vecs), reverse=True)[:3]
-    knn_sim = sum(sims) / len(sims) if sims else c_sim
+    fnorm = float(np.linalg.norm(fvec))
+    if fnorm <= 1e-8:
+        return 0.0
+    funit = fvec / fnorm
+    c_sim = max(0.0, float(np.dot(funit, centroid)))
+    if member_mat.shape[0] > 0:
+        dots = np.maximum(0.0, member_mat @ funit)
+        top_k = min(3, dots.shape[0])
+        top_vals = np.partition(dots, -top_k)[-top_k:]
+        knn_sim = float(np.mean(top_vals))
+    else:
+        knn_sim = c_sim
     vec_sim = 0.50 * c_sim + 0.50 * knn_sim
 
     doc_kws = {k.lower() for k in m.keywords}
@@ -159,12 +173,11 @@ def run_evolution_pass(
         )
         return empty, snap
 
-    # 최신 벡터 확보
-    records_by_id: dict[str, FileRecord] = {}
-    for m in snap.mappings:
-        rec = db.get_file(m.file_id)
-        if rec is not None:
-            records_by_id[m.file_id] = rec
+    # 최신 벡터 일괄 확보 (단일 배치 조회 — 10,000개에서도 초고속)
+    mapping_ids = {m.file_id for m in snap.mappings}
+    records_by_id: dict[str, FileRecord] = {
+        r.id: r for r in db.list_recent_files(limit=max(10000, len(mapping_ids))) if r.id in mapping_ids
+    }
 
     embedder = EmbeddingEngine(settings.ai, settings.safety)
     llm_helper = LocalLLMHelper(settings.ai, settings.safety)
@@ -188,8 +201,9 @@ def run_evolution_pass(
         and "Duplicates" not in f
     ]
 
+    evaluated_rehome = 0
     for m in snap.mappings:
-        if len(changes) >= max_changes:
+        if len(changes) >= max_changes or evaluated_rehome >= 1500:
             break
         if m.manual_override or m.is_duplicate or m.version_status in ("initial", "revision"):
             continue
@@ -201,6 +215,7 @@ def run_evolution_pass(
         in_review = m.virtual_folder.startswith(settings.review_folder)
         if not in_review and m.score >= 82.0:
             continue
+        evaluated_rehome += 1
 
         # 현재 소속 폴더에서의 실제 동료 유사도 재계산
         cur_tuple = centroids.get(m.virtual_folder)
@@ -340,17 +355,21 @@ def run_evolution_pass(
         if cohesion > 64.0:
             continue
 
-        # 코사인 거리 기반 2~3개 하위 작업 주제로 분화 시도
+        # 코사인 거리 기반 2~3개 하위 작업 주제로 분화 시도 (대규모 폴더는 MiniBatchKMeans로 O(N) 처리)
         mat = np.stack([vectors[m.file_id] for m in movable], axis=0).astype(np.float64)
         norms = np.linalg.norm(mat, axis=1, keepdims=True)
         norms[norms < 1e-8] = 1.0
         mat_norm = mat / norms
-        dist_mat = np.maximum(0.0, 1.0 - np.clip(mat_norm @ mat_norm.T, -1.0, 1.0))
 
         try:
             n_sub = 3 if len(movable) >= 24 else 2
-            agg = AgglomerativeClustering(n_clusters=n_sub, metric="precomputed", linkage="average")
-            labels = agg.fit_predict(dist_mat)
+            if len(movable) > 250:
+                km = MiniBatchKMeans(n_clusters=n_sub, random_state=42, batch_size=256, n_init="auto")
+                labels = km.fit_predict(mat_norm)
+            else:
+                dist_mat = np.maximum(0.0, 1.0 - np.clip(mat_norm @ mat_norm.T, -1.0, 1.0))
+                agg = AgglomerativeClustering(n_clusters=n_sub, metric="precomputed", linkage="average")
+                labels = agg.fit_predict(dist_mat)
         except Exception:
             continue
 

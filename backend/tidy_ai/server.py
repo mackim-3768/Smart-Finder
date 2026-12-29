@@ -1149,20 +1149,21 @@ def api_virtual_tree_folder_list(
         vf = m.virtual_folder.strip("/")
         if vf == clean_folder:
             ext = m.extension.lower()
+            is_git_proj = m.mime_group == "git_project" or src_p.is_dir()
             direct_files.append(
                 {
                     "name": m.filename,
                     "path": m.source_path,
                     "file_id": m.file_id,
-                    "is_dir": False,
+                    "is_dir": is_git_proj,
                     "is_virtual_dir": False,
-                    "extension": ext,
-                    "kind": _file_kind_label(src_p, False),
+                    "extension": "" if is_git_proj else ext,
+                    "kind": "Git Project" if is_git_proj else _file_kind_label(src_p, False),
                     "size_bytes": m.size_bytes,
                     "modified_at": m.modified_at,
                     "indexed": True,
                     "is_sensitive": False,
-                    "is_image": ext in _PREVIEWABLE_IMAGE_EXTS,
+                    "is_image": (not is_git_proj) and ext in _PREVIEWABLE_IMAGE_EXTS,
                     "keywords": m.keywords[:6],
                     "text_preview": m.text_preview,
                     "real_parent_dir": m.parent_dir,

@@ -217,17 +217,19 @@ class BackgroundAutoIndexer:
                 p = Path(ps)
                 if not p.exists() or not p.is_file():
                     continue
-                excl, _, _ = check_file_exclusion(p, fast_settings.safety)
+                excl, _, _ = check_file_exclusion(
+                    p, fast_settings.safety, allow_large_metadata=True
+                )
                 if excl:
                     continue
-                rec, e = scan_single_file(p, fast_settings)
+                rec, e = scan_single_file(p, fast_settings, allow_large_metadata=True)
                 if e is None and rec is not None:
                     db.upsert_file(rec)
                     added += 1
             if added > 0:
                 with self._lock:
                     self._phase = "building_tree"
-                snap = build_virtual_tree(fast_settings, db, mode="hybrid", max_files=600)
+                snap = build_virtual_tree(fast_settings, db, mode="hybrid", max_files=10000)
                 with self._lock:
                     self._phase = "evolving"
                 evo_res, snap = run_evolution_pass(fast_settings, db)
@@ -256,11 +258,13 @@ class BackgroundAutoIndexer:
         try:
             db = ProfileDatabase(profile)
             settings = db.load_settings()
-            # 백그라운드 자동 인덱싱은 체감 속도를 위해 OCR을 끄고(문서/텍스트/PPT/PDF/XLSX/코드/ZIP 초고속 추출)
+            # 과거 숨김 캐시 찌꺼기(.agent-browser, .android 등) 자동 정리
+            db.prune_hidden_files()
+            # 백그라운드 자동 인덱싱은 체감 속도를 위해 OCR을 끄고(문서/텍스트/PPT/PDF/XLSX/코드/ZIP/Git프로젝트 초고속 추출)
             fast_settings = settings.model_copy(deep=True)
             fast_settings.ai.ocr_enabled = False
 
-            per_dir_cap = max(120, 600 // max(1, len(target_dirs)))
+            per_dir_cap = max(1500, 10000 // max(1, len(target_dirs)))
             total_indexed = 0
 
             for idx, d in enumerate(target_dirs):
@@ -279,6 +283,7 @@ class BackgroundAutoIndexer:
                         db,
                         recursive=True,
                         max_files=per_dir_cap,
+                        include_git_projects=True,
                     )
                     total_indexed += len(recs)
                     with self._lock:
@@ -291,7 +296,7 @@ class BackgroundAutoIndexer:
                 self._phase = "building_tree"
                 self._current_dir = ""
 
-            snap = build_virtual_tree(fast_settings, db, mode=mode, max_files=600)
+            snap = build_virtual_tree(fast_settings, db, mode=mode, max_files=10000)
 
             # 초기 트리 구축 직후 1세대 자기 진화(재배치 · 병합 · 분화) 자동 실행!
             with self._lock:

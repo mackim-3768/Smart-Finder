@@ -163,6 +163,15 @@ SENSITIVE_EXTENSIONS: set[str] = {
     ".tfstate",
 }
 
+# AI/ML 모델 토크나이저 메타 파일 (민감 토큰 오탐 방지)
+SAFE_ML_TOKENIZER_FILES: set[str] = {
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "vocab.json",
+}
+
 SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\.env(\..+)?$", re.IGNORECASE),
     re.compile(r"(secret|credential|private[_-]?key|service[_-]?account|token).*\.(json|ya?ml|toml|txt|ini)$", re.IGNORECASE),
@@ -251,8 +260,21 @@ def is_sensitive_file(path: Path) -> bool:
         return True
     if ext_lower in SENSITIVE_EXTENSIONS:
         return True
+    if name_lower in SAFE_ML_TOKENIZER_FILES:
+        return False
     for pattern in SENSITIVE_PATTERNS:
         if pattern.search(name):
+            return True
+    return False
+
+
+def is_hidden_cache_path(path: Path) -> bool:
+    """숨김 디렉토리/파일(.agent-browser, .android, .cache 등) 여부 판단 (데모 샌드박스는 예외)."""
+    posix = path.as_posix()
+    if "/.tidy_ai/demo_sandbox/" in posix or posix.endswith("/.tidy_ai/demo_sandbox"):
+        return False
+    for part in path.parts:
+        if part.startswith(".") and part not in (".", ".."):
             return True
     return False
 
@@ -260,6 +282,8 @@ def is_sensitive_file(path: Path) -> bool:
 def check_dir_exclusion(
     directory: Path,
     safety: SafetyConfig,
+    *,
+    skip_hidden: bool = False,
 ) -> tuple[bool, str, Literal["git_project", "excluded_dir", "system_dir", "symlink", "sync_folder"] | None]:
     """디렉토리 진입 전 안전 규칙 검사."""
     if not safety.follow_symlinks and directory.is_symlink():
@@ -267,6 +291,9 @@ def check_dir_exclusion(
 
     name_lower = directory.name.lower()
     extra = {d.lower() for d in safety.extra_excluded_dirs}
+
+    if skip_hidden and directory.name.startswith("."):
+        return True, f"숨김 디렉토리 제외 ({directory.name})", "excluded_dir"
 
     if name_lower in EXCLUDED_DIR_NAMES or name_lower in extra:
         return True, f"제외 디렉토리 정책 ({directory.name})", "excluded_dir"
@@ -286,6 +313,8 @@ def check_dir_exclusion(
 def check_file_exclusion(
     file_path: Path,
     safety: SafetyConfig,
+    *,
+    allow_large_metadata: bool = False,
 ) -> tuple[
     bool,
     str,
@@ -305,12 +334,15 @@ def check_file_exclusion(
     if safety.exclude_sensitive_content and is_sensitive_file(file_path):
         return True, "민감 파일(.env/인증키/인증서) 내용 분석 제외", "sensitive"
 
+    if name.startswith(".") and not is_sensitive_file(file_path):
+        return True, f"숨김 파일 제외 ({name})", "excluded_dir"
+
     try:
         size = file_path.stat().st_size
     except OSError as exc:
         return True, f"파일 읽기 불가: {exc}", "unreadable"
 
-    if size > safety.max_file_size_mb * 1024 * 1024:
+    if not allow_large_metadata and size > safety.max_file_size_mb * 1024 * 1024:
         return True, f"최대 분석 크기({safety.max_file_size_mb}MB) 초과", "too_large"
 
     return False, "", None

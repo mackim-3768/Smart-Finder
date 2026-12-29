@@ -78,11 +78,21 @@ def compute_cohesion_score(file_ids: list[str], vectors: dict[str, np.ndarray]) 
     norms = np.linalg.norm(mat, axis=1, keepdims=True)
     norms[norms < 1e-8] = 1.0
     mat = mat / norms
-    sim = mat @ mat.T
-    n = sim.shape[0]
-    upper_sum = float(np.sum(np.triu(sim, k=1)))
-    pair_count = n * (n - 1) / 2.0
-    mean_sim = max(0.0, upper_sum / pair_count) if pair_count > 0 else 0.0
+    n = mat.shape[0]
+    if n > 80:
+        # 대규모 폴더(최대 10,000개)에서는 중심 벡터 대비 평균 코사인 유사도로 O(N) 고속 계산
+        centroid = np.mean(mat, axis=0)
+        c_norm = float(np.linalg.norm(centroid))
+        if c_norm > 1e-8:
+            centroid = centroid / c_norm
+            mean_sim = float(np.mean(np.maximum(0.0, mat @ centroid)))
+        else:
+            mean_sim = 0.0
+    else:
+        sim = mat @ mat.T
+        upper_sum = float(np.sum(np.triu(sim, k=1)))
+        pair_count = n * (n - 1) / 2.0
+        mean_sim = max(0.0, upper_sum / pair_count) if pair_count > 0 else 0.0
     # 512d 해시/다국어 벡터의 실효 코사인 분포(0.15~0.75)를 직관적 0~100% 스케일로 보정
     scaled = min(100.0, max(20.0, (mean_sim / 0.55) * 100.0)) if mean_sim > 0.05 else round(mean_sim * 100.0, 1)
     return round(scaled, 1)
@@ -121,7 +131,7 @@ def _build_rationale(
 
 
 def _render_tree_markdown(nodes: list[FolderTreeNode], table: list[FolderStructureRow]) -> str:
-    lines: list[str] = ["# TIDY AI — AI 자동 설계 폴더 트리 구조표", "", "```text", "AI Virtual Workspace/"]
+    lines: list[str] = ["# Smart Finder — AI Virtual Folder Tree Structure", "", "```text", "AI Virtual Workspace/"]
 
     def _walk(node_list: list[FolderTreeNode], prefix: str) -> None:
         for idx, node in enumerate(node_list):
@@ -130,10 +140,15 @@ def _render_tree_markdown(nodes: list[FolderTreeNode], table: list[FolderStructu
             kw_note = f"  [{', '.join(node.top_keywords[:3])}]" if node.top_keywords else ""
             lines.append(f"{prefix}{branch}{node.name}/ ({node.file_count}개 · 응집도 {node.cohesion_score:.0f}%){kw_note}")
             child_prefix = prefix + ("    " if is_last else "│   ")
-            for f_idx, f in enumerate(node.files):
-                f_last = (f_idx == len(node.files) - 1) and len(node.children) == 0
+            shown_files = node.files[:20]
+            hidden_count = len(node.files) - len(shown_files)
+            for f_idx, f in enumerate(shown_files):
+                f_last = (f_idx == len(shown_files) - 1) and hidden_count == 0 and len(node.children) == 0
                 f_branch = "└── " if f_last else "├── "
                 lines.append(f"{child_prefix}{f_branch}{f.filename} ({f.score:.0f}점)")
+            if hidden_count > 0:
+                more_branch = "└── " if len(node.children) == 0 else "├── "
+                lines.append(f"{child_prefix}{more_branch}... (+{hidden_count} more)")
             if node.children:
                 _walk(node.children, child_prefix)
 
@@ -291,15 +306,23 @@ def build_virtual_tree(
     *,
     scan_dirs: list[Path] | None = None,
     mode: Literal["hybrid", "auto_cluster"] = "hybrid",
-    max_files: int = 500,
+    max_files: int = 10000,
 ) -> VirtualTreeSnapshot:
-    """실제 파일을 옮기지 않고 인덱싱된 파일(최신순 최대 max_files개)로 AI 가상 폴더 트리 & 구조표 생성."""
+    """실제 파일을 옮기지 않고 인덱싱된 파일(최신순 최대 10,000개)로 AI 가상 폴더 트리 & 구조표 생성."""
+    db.prune_hidden_files()
     if scan_dirs:
         for sd in scan_dirs:
             if sd.exists() and sd.is_dir():
-                scan_directory(sd, settings, db, recursive=True, max_files=max_files)
+                scan_directory(
+                    sd,
+                    settings,
+                    db,
+                    recursive=True,
+                    max_files=max_files,
+                    include_git_projects=True,
+                )
 
-    # 대용량 DB에서도 절대 멈추지 않도록 최근 수정순 상위 max_files개(또는 지정 scan_dirs)만 처리
+    # 대용량 DB에서도 절대 멈추지 않도록 최근 수정순 상위 max_files개(기본 10,000개) 처리
     candidate_records = db.list_recent_files(limit=max_files)
     all_records = [
         r
@@ -335,9 +358,10 @@ def build_virtual_tree(
         threshold=settings.auto_threshold,
     )
 
-    dup_groups = detect_duplicates(all_records)
+    non_git_records = [r for r in all_records if r.mime_group != "git_project"]
+    dup_groups = detect_duplicates(non_git_records)
     folder_map = {fid: dec.target_folder for fid, dec in decisions.items()}
-    version_groups = detect_version_groups(all_records, vectors, folder_map)
+    version_groups = detect_version_groups(non_git_records, vectors, folder_map)
 
     exact_dup_ids: set[str] = set()
     for dg in dup_groups:
@@ -391,6 +415,10 @@ def build_virtual_tree(
         else:
             vfolder = sanitize_relative_folder(dec.target_folder)
             reason = dec.reason
+            # Git 프로젝트 폴더가 미분류(Review)로 빠지면 04. Development/Projects 로 깔끔하게 정리
+            if rec.mime_group == "git_project" and vfolder.startswith(settings.review_folder):
+                vfolder = "04. Development/Projects"
+                reason = "Git 프로젝트 폴더 단위 그룹화"
 
         mappings.append(
             VirtualFileMapping(
@@ -406,8 +434,8 @@ def build_virtual_tree(
                 mime_group=rec.mime_group,
                 mode_source=dec.mode_source,
                 reason=reason,
-                keywords=rec.keywords[:8],
-                text_preview=rec.text_preview[:200],
+                keywords=rec.keywords[:6],
+                text_preview=rec.text_preview[:120],
                 is_duplicate=is_dup,
                 version_status=v_status,
                 manual_override=manual,

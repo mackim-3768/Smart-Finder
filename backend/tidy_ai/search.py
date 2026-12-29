@@ -50,9 +50,9 @@ def semantic_search(
         return []
 
     records = (
-        db.list_files(path_prefix=path_prefix)[:800]
+        db.list_files(path_prefix=path_prefix)[:10000]
         if path_prefix
-        else db.list_recent_files(limit=800)
+        else db.list_recent_files(limit=10000)
     )
     if not records:
         return []
