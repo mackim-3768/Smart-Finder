@@ -17,6 +17,11 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.smartfinder.desktop')
 }
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+}
+
 let mainWindow = null
 let backendProc = null
 
@@ -83,13 +88,19 @@ async function ensureBackendRunning() {
   }
 
   const pyBin = resolveVenvPython()
+  const childEnv = { ...process.env }
+  if (process.platform === 'darwin') {
+    const extraPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+    const cur = childEnv.PATH || ''
+    childEnv.PATH = [...extraPaths, ...cur.split(':').filter(Boolean)].join(':')
+  }
   // stdio: 'ignore' 로 파이프 버퍼(64KB) 교착(deadlock) 원천 방지
   backendProc = spawn(
     pyBin,
     ['-m', 'tidy_ai.cli', 'serve', '--host', HOST, '--port', String(PORT)],
     {
       cwd: BACKEND_DIR,
-      env: { ...process.env },
+      env: childEnv,
       stdio: 'ignore',
       windowsHide: true,
     },
@@ -257,7 +268,16 @@ async function createMainWindow() {
   })
 }
 
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+})
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return
   app.setAboutPanelOptions({
     applicationName: 'Smart Finder',
     applicationVersion: '1.0.0',
