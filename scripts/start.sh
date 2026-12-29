@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 
-echo "=== Smart Finder — Local AI File Organizer (macOS / Ubuntu) ==="
+echo "=== Smart Finder — Local AI Finder (macOS Web Mode) ==="
 
 # 1. Python 가상환경 준비
 if [ ! -d "$BACKEND_DIR/.venv" ]; then

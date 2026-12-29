@@ -8,14 +8,11 @@ const HOST = process.env.TIDY_AI_HOST || '127.0.0.1'
 const PORT = Number(process.env.TIDY_AI_PORT || 8742)
 const BASE_URL = `http://${HOST}:${PORT}`
 const BASE_ORIGIN = new URL(BASE_URL).origin
-const ROOT_DIR = path.resolve(__dirname, '..')
+const ROOT_DIR = process.env.SMART_FINDER_ROOT || path.resolve(__dirname, '..')
 const BACKEND_DIR = path.join(ROOT_DIR, 'backend')
 const APP_ICON_PNG = path.join(__dirname, 'assets', 'icon.png')
 
 app.setName('Smart Finder')
-if (process.platform === 'win32') {
-  app.setAppUserModelId('com.smartfinder.desktop')
-}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
@@ -56,10 +53,6 @@ function checkHealth() {
 }
 
 function resolveVenvPython() {
-  if (process.platform === 'win32') {
-    const p = path.join(BACKEND_DIR, '.venv', 'Scripts', 'python.exe')
-    return fs.existsSync(p) ? p : 'python'
-  }
   const p = path.join(BACKEND_DIR, '.venv', 'bin', 'python')
   return fs.existsSync(p) ? p : 'python3'
 }
@@ -69,12 +62,7 @@ function killBackend() {
   const proc = backendProc
   backendProc = null
   try {
-    if (process.platform === 'win32' && proc.pid) {
-      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      })
-    } else if (!proc.killed) {
+    if (!proc.killed) {
       proc.kill('SIGTERM')
     }
   } catch {
@@ -87,36 +75,45 @@ async function ensureBackendRunning() {
     return true
   }
 
-  const pyBin = resolveVenvPython()
-  const childEnv = { ...process.env }
-  if (process.platform === 'darwin') {
-    const extraPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
-    const cur = childEnv.PATH || ''
-    childEnv.PATH = [...extraPaths, ...cur.split(':').filter(Boolean)].join(':')
+  const extraPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+  const childEnv = {
+    ...process.env,
+    PATH: [...extraPaths, ...(process.env.PATH || '').split(':').filter(Boolean)].join(':'),
   }
-  // stdio: 'ignore' 로 파이프 버퍼(64KB) 교착(deadlock) 원천 방지
-  backendProc = spawn(
-    pyBin,
-    ['-m', 'tidy_ai.cli', 'serve', '--host', HOST, '--port', String(PORT)],
-    {
-      cwd: BACKEND_DIR,
+
+  const packagedBin = path.join(process.resourcesPath, 'backend', 'smart-finder-backend')
+  const packagedFrontend = path.join(process.resourcesPath, 'frontend_dist')
+
+  if (app.isPackaged && fs.existsSync(packagedBin)) {
+    childEnv.SMART_FINDER_FRONTEND_DIST = packagedFrontend
+    backendProc = spawn(packagedBin, ['--host', HOST, '--port', String(PORT)], {
+      cwd: path.dirname(packagedBin),
       env: childEnv,
       stdio: 'ignore',
-      windowsHide: true,
-    },
-  )
+    })
+  } else {
+    const pyBin = resolveVenvPython()
+    backendProc = spawn(
+      pyBin,
+      ['-m', 'tidy_ai.cli', 'serve', '--host', HOST, '--port', String(PORT)],
+      {
+        cwd: BACKEND_DIR,
+        env: childEnv,
+        stdio: 'ignore',
+      },
+    )
+  }
 
   backendProc.on('exit', () => {
     backendProc = null
   })
 
-  for (let i = 0; i < 45; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     if (await checkHealth()) {
       return true
     }
     await new Promise((r) => setTimeout(r, 300))
   }
-  // 타임아웃 시 좀비 프로세스 방지
   killBackend()
   return false
 }
@@ -139,34 +136,29 @@ function isSameAppOrigin(rawUrl) {
 }
 
 function buildAppMenu() {
-  const isMac = process.platform === 'darwin'
   const template = [
-    ...(isMac
-      ? [
-          {
-            label: 'Smart Finder',
-            submenu: [
-              { role: 'about', label: 'About Smart Finder' },
-              { type: 'separator' },
-              { role: 'hide', label: 'Hide Smart Finder' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
-              { type: 'separator' },
-              { role: 'quit', label: 'Quit Smart Finder' },
-            ],
-          },
-        ]
-      : []),
+    {
+      label: 'Smart Finder',
+      submenu: [
+        { role: 'about', label: 'About Smart Finder' },
+        { type: 'separator' },
+        { role: 'hide', label: 'Hide Smart Finder' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit', label: 'Quit Smart Finder' },
+      ],
+    },
     {
       label: 'File',
       submenu: [
         {
           label: 'Focus RAG Search',
-          accelerator: 'CmdOrCtrl+K',
+          accelerator: 'Cmd+K',
           click: () => mainWindow?.webContents.send('focus-rag-search'),
         },
         { type: 'separator' },
-        isMac ? { role: 'close', label: 'Close Window' } : { role: 'quit', label: 'Quit' },
+        { role: 'close', label: 'Close Window' },
       ],
     },
     {
@@ -201,13 +193,15 @@ function buildAppMenu() {
 async function createMainWindow() {
   const ready = await ensureBackendRunning()
 
-  const winOpts = {
+  const mainWinOpts = {
     width: 1180,
     height: 760,
     minWidth: 880,
     minHeight: 540,
     backgroundColor: '#ffffff',
     title: 'Smart Finder',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 18 },
     icon: fs.existsSync(APP_ICON_PNG) ? APP_ICON_PNG : undefined,
     show: false,
     webPreferences: {
@@ -218,14 +212,8 @@ async function createMainWindow() {
     },
   }
 
-  if (process.platform === 'darwin') {
-    winOpts.titleBarStyle = 'hiddenInset'
-    winOpts.trafficLightPosition = { x: 16, y: 18 }
-  }
+  mainWindow = new BrowserWindow(mainWinOpts)
 
-  mainWindow = new BrowserWindow(winOpts)
-
-  // 같은 창 내 외부 URL/file:// 네비게이션 탈취 원천 차단
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!isSameAppOrigin(url)) {
       event.preventDefault()
@@ -235,7 +223,6 @@ async function createMainWindow() {
     }
   })
 
-  // 새 창 팝업: 동일 origin만 허용, 외부는 http/https 스킴만 기본 브라우저로 안전 리디렉션
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isSameAppOrigin(url)) {
       return { action: 'allow' }
@@ -255,9 +242,9 @@ async function createMainWindow() {
     await mainWindow.loadURL(BASE_URL)
   } else {
     const errHtml = encodeURIComponent(
-      `<html><body style="background:#14161c;color:#e6e8ef;font-family:-apple-system,sans-serif;padding:40px;">` +
+      `<html><body style="background:#ffffff;color:#1d1d1f;font-family:-apple-system,sans-serif;padding:48px;">` +
         `<h2>Smart Finder Local Backend Connection Failed</h2>` +
-        `<p>Could not start the local server at ${BASE_URL}. Please ensure <code>backend/.venv</code> is installed.</p>` +
+        `<p>Could not start the local server at ${BASE_URL}. Please try relaunching Smart Finder.</p>` +
         `</body></html>`,
     )
     await mainWindow.loadURL(`data:text/html;charset=utf-8,${errHtml}`)
@@ -280,10 +267,10 @@ app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return
   app.setAboutPanelOptions({
     applicationName: 'Smart Finder',
-    applicationVersion: '1.0.0',
+    applicationVersion: 'Beta-1.0.0',
     iconPath: fs.existsSync(APP_ICON_PNG) ? APP_ICON_PNG : undefined,
   })
-  if (process.platform === 'darwin' && app.dock && fs.existsSync(APP_ICON_PNG)) {
+  if (app.dock && fs.existsSync(APP_ICON_PNG)) {
     app.dock.setIcon(APP_ICON_PNG)
   }
   buildAppMenu()
@@ -308,7 +295,5 @@ process.on('SIGTERM', () => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
+  // macOS standard: keep app alive in Dock until Cmd+Q
 })

@@ -6,7 +6,7 @@ BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 DESKTOP_DIR="$ROOT_DIR/desktop"
 
-echo "=== Smart Finder — Local AI Finder Desktop App (macOS / Ubuntu) ==="
+echo "=== Smart Finder — Local AI Finder for macOS ==="
 
 if [ ! -d "$BACKEND_DIR/.venv" ]; then
   echo "[1/3] Python 백엔드 가상환경 설치..."

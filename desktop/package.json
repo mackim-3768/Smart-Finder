@@ -1,32 +1,64 @@
 {
   "name": "smart-finder-desktop",
-  "version": "1.0.0",
-  "description": "Smart Finder — Local AI Finder with Self-Evolving Virtual Folders & RAG Search (macOS / Ubuntu / Windows)",
+  "version": "1.0.0-beta.0",
+  "description": "Smart Finder — Local-First AI Finder for macOS (Zero-Move Self-Evolving Virtual Folders & RAG Search)",
   "main": "main.cjs",
   "scripts": {
     "postinstall": "node scripts/brand-electron.cjs",
-    "start": "node scripts/brand-electron.cjs && electron ."
+    "start": "node scripts/brand-electron.cjs && electron .",
+    "dist:mac": "electron-builder --mac --arm64"
   },
   "dependencies": {},
   "devDependencies": {
-    "electron": "^33.2.1"
+    "electron": "^33.2.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.smartfinder.desktop",
     "productName": "Smart Finder",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "assets/icon.png",
+      "assets/icon.icns",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend_dist"
+      },
+      {
+        "from": "../backend/dist/smart-finder-backend",
+        "to": "backend"
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",
-      "target": ["dmg", "zip"]
+      "identity": null,
+      "artifactName": "Smart-Finder-Beta-1.0.0-macOS-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
     },
-    "win": {
-      "icon": "assets/icon.ico",
-      "target": ["nsis", "portable"]
-    },
-    "linux": {
-      "category": "Utility",
-      "icon": "assets/icon.png",
-      "target": ["AppImage", "deb"]
+    "dmg": {
+      "title": "Smart Finder Beta-1.0.0",
+      "icon": "assets/icon.icns"
     }
   }
 }

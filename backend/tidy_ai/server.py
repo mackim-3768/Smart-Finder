@@ -6,6 +6,7 @@ import os
 import platform
 import string
 import subprocess
+import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -84,7 +85,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="TIDY AI — Local AI File Organizer",
+    title="Smart Finder — Local AI Finder for macOS",
     version=__version__,
     lifespan=_lifespan,
 )
@@ -1317,11 +1318,18 @@ def api_rag_query(req: RagQueryRequest) -> dict:
 
 
 def _resolve_frontend_dist() -> Path | None:
+    candidates: list[Path] = []
+    env_dist = os.environ.get("SMART_FINDER_FRONTEND_DIST")
+    if env_dist:
+        candidates.append(Path(env_dist).expanduser())
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "frontend_dist")
     here = Path(__file__).resolve()
-    candidates = [
-        here.parents[2] / "frontend" / "dist",
-        here.parents[1] / "frontend" / "dist",
-    ]
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "frontend" / "dist")
+    if len(here.parents) > 1:
+        candidates.append(here.parents[1] / "frontend" / "dist")
     for cand in candidates:
         if (cand / "index.html").exists():
             return cand.resolve()
