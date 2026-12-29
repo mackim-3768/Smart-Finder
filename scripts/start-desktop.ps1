@@ -5,7 +5,7 @@ $BackendDir = Join-Path $RootDir "backend"
 $FrontendDir = Join-Path $RootDir "frontend"
 $DesktopDir = Join-Path $RootDir "desktop"
 
-Write-Host "=== TIDY AI — AI Finder Desktop App (Windows PowerShell) ==="
+Write-Host "=== Smart Finder — Local AI Finder Desktop App (Windows PowerShell) ==="
 
 $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
 if (-not (Test-Path $VenvPython)) {
@@ -30,7 +30,7 @@ if (-not (Test-Path (Join-Path $DesktopDir "node_modules\electron"))) {
     Pop-Location
 }
 
-Write-Host "TIDY AI 데스크탑 앱 실행..."
+Write-Host "Smart Finder 데스크탑 앱 실행..."
 Push-Location $DesktopDir
 npm start
 Pop-Location

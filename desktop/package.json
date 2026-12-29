@@ -4,7 +4,8 @@
   "description": "Smart Finder — Local AI Finder with Self-Evolving Virtual Folders & RAG Search (macOS / Ubuntu / Windows)",
   "main": "main.cjs",
   "scripts": {
-    "start": "electron ."
+    "postinstall": "node scripts/brand-electron.cjs",
+    "start": "node scripts/brand-electron.cjs && electron ."
   },
   "dependencies": {},
   "devDependencies": {

@@ -6,7 +6,7 @@ BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 DESKTOP_DIR="$ROOT_DIR/desktop"
 
-echo "=== TIDY AI — AI Finder Desktop App (macOS / Ubuntu) ==="
+echo "=== Smart Finder — Local AI Finder Desktop App (macOS / Ubuntu) ==="
 
 if [ ! -d "$BACKEND_DIR/.venv" ]; then
   echo "[1/3] Python 백엔드 가상환경 설치..."
@@ -29,5 +29,5 @@ if [ ! -d "$DESKTOP_DIR/node_modules/electron" ]; then
   (cd "$DESKTOP_DIR" && npm install)
 fi
 
-echo "TIDY AI 데스크탑 앱 실행..."
+echo "Smart Finder 데스크탑 앱 실행..."
 exec npm --prefix "$DESKTOP_DIR" start

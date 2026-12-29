@@ -13,6 +13,9 @@ const BACKEND_DIR = path.join(ROOT_DIR, 'backend')
 const APP_ICON_PNG = path.join(__dirname, 'assets', 'icon.png')
 
 app.setName('Smart Finder')
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.smartfinder.desktop')
+}
 
 let mainWindow = null
 let backendProc = null
@@ -130,15 +133,15 @@ function buildAppMenu() {
     ...(isMac
       ? [
           {
-            label: app.name,
+            label: 'Smart Finder',
             submenu: [
-              { role: 'about', label: 'TIDY AI 정보' },
+              { role: 'about', label: 'Smart Finder 정보' },
               { type: 'separator' },
-              { role: 'hide', label: '가리기' },
+              { role: 'hide', label: 'Smart Finder 가리기' },
               { role: 'hideOthers' },
               { role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit', label: 'TIDY AI 종료' },
+              { role: 'quit', label: 'Smart Finder 종료' },
             ],
           },
         ]
@@ -242,7 +245,7 @@ async function createMainWindow() {
   } else {
     const errHtml = encodeURIComponent(
       `<html><body style="background:#14161c;color:#e6e8ef;font-family:-apple-system,sans-serif;padding:40px;">` +
-        `<h2>TIDY AI 로컬 백엔드 연결 실패</h2>` +
+        `<h2>Smart Finder 로컬 백엔드 연결 실패</h2>` +
         `<p>${BASE_URL} 서버를 시작할 수 없습니다. <code>backend/.venv</code>가 설치되어 있는지 확인해 주세요.</p>` +
         `</body></html>`,
     )
@@ -255,6 +258,11 @@ async function createMainWindow() {
 }
 
 app.whenReady().then(() => {
+  app.setAboutPanelOptions({
+    applicationName: 'Smart Finder',
+    applicationVersion: '1.0.0',
+    iconPath: fs.existsSync(APP_ICON_PNG) ? APP_ICON_PNG : undefined,
+  })
   if (process.platform === 'darwin' && app.dock && fs.existsSync(APP_ICON_PNG)) {
     app.dock.setIcon(APP_ICON_PNG)
   }

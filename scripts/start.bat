@@ -6,7 +6,7 @@ set "ROOT_DIR=%~dp0.."
 set "BACKEND_DIR=%ROOT_DIR%\backend"
 set "FRONTEND_DIR=%ROOT_DIR%\frontend"
 
-echo === TIDY AI — Local AI File Organizer (Windows) ===
+echo === Smart Finder — Local AI File Organizer (Windows) ===
 
 if not exist "%BACKEND_DIR%\.venv\Scripts\python.exe" (
     echo [1/3] Python 가상환경 생성 및 백엔드 설치...

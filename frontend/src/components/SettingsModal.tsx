@@ -93,7 +93,7 @@ export function SettingsModal({ open, settings, onSave, onClose }: Props) {
           <div className="flex items-center gap-2">
             <Sliders className="w-4 h-4 text-indigo-400" />
             <h3 className="text-base font-semibold text-white">
-              TIDY AI 설정 (프로필: {draft.profile})
+              Smart Finder 설정 (프로필: {draft.profile})
             </h3>
           </div>
           <button

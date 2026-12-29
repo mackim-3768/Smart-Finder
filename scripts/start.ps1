@@ -4,7 +4,7 @@ $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $BackendDir = Join-Path $RootDir "backend"
 $FrontendDir = Join-Path $RootDir "frontend"
 
-Write-Host "=== TIDY AI — Local AI File Organizer (Windows PowerShell) ==="
+Write-Host "=== Smart Finder — Local AI File Organizer (Windows PowerShell) ==="
 
 $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
 $VenvTidy = Join-Path $BackendDir ".venv\Scripts\tidy-ai.exe"

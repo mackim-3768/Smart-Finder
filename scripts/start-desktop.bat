@@ -7,7 +7,7 @@ set "BACKEND_DIR=%ROOT_DIR%\backend"
 set "FRONTEND_DIR=%ROOT_DIR%\frontend"
 set "DESKTOP_DIR=%ROOT_DIR%\desktop"
 
-echo === TIDY AI — AI Finder Desktop App (Windows) ===
+echo === Smart Finder — Local AI Finder Desktop App (Windows) ===
 
 if not exist "%BACKEND_DIR%\.venv\Scripts\python.exe" (
     echo [1/3] Python 백엔드 가상환경 설치...
@@ -31,7 +31,7 @@ if not exist "%DESKTOP_DIR%\node_modules\electron" (
     popd
 )
 
-echo TIDY AI 데스크탑 앱 실행...
+echo Smart Finder 데스크탑 앱 실행...
 pushd "%DESKTOP_DIR%"
 call npm start
 popd
