@@ -7,13 +7,15 @@
 from __future__ import annotations
 
 import os
+import platform
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
+from watchdog.observers.polling import PollingObserver
 
 from .config import TidySettings, sanitize_profile_name
 from .db import ProfileDatabase, utc_now_iso
@@ -73,7 +75,7 @@ class BackgroundAutoIndexer:
         self._last_synced_at: str | None = None
         self._error: str | None = None
         self._watched_dirs: list[str] = []
-        self._observer: Observer | None = None
+        self._observer: Any = None
         self._debounce_timer: threading.Timer | None = None
         self._evo_timer: threading.Timer | None = None
         self._pending_paths: set[str] = set()
@@ -148,8 +150,6 @@ class BackgroundAutoIndexer:
             self._error = None
             self._watched_dirs = [str(d) for d in target_dirs]
 
-        self._restart_observer(safe_profile, target_dirs)
-
         worker = threading.Thread(
             target=self._run_sync_worker,
             args=(safe_profile, target_dirs, mode),
@@ -171,7 +171,9 @@ class BackgroundAutoIndexer:
         if not dirs:
             return
         try:
-            obs = Observer()
+            # macOS의 _watchdog_fsevents C 확장은 FSEventStreamCreate 호출 중 GIL을 해제하지 않아
+            # GUI 앱(.app)의 TCC 권한 팝업 대기 시 전체 Python 서버를 교착시킴 → macOS는 PollingObserver 사용
+            obs = PollingObserver(timeout=3.0) if platform.system() == "Darwin" else Observer()
             handler = _AutoSyncWatchHandler(self, profile)
             for d in dirs:
                 if d.exists() and d.is_dir():
@@ -250,6 +252,7 @@ class BackgroundAutoIndexer:
         target_dirs: list[Path],
         mode: Literal["hybrid", "auto_cluster"],
     ) -> None:
+        self._restart_observer(profile, target_dirs)
         try:
             db = ProfileDatabase(profile)
             settings = db.load_settings()

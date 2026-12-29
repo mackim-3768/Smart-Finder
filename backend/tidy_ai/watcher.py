@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import os
+import platform
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
+from watchdog.observers.polling import PollingObserver
 
 from .classifier import classify_files
 from .db import ProfileDatabase, utc_now_iso
@@ -45,7 +48,7 @@ class FolderWatcherManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._observer: Observer | None = None
+        self._observer: Any = None
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tidy-watch")
         self._running: bool = False
         self._generation: int = 0
@@ -88,7 +91,7 @@ class FolderWatcherManager:
             self._target_root = troot
             self._auto_move = auto_move
             self._recent_paths.clear()
-            observer = Observer()
+            observer = PollingObserver(timeout=2.0) if platform.system() == "Darwin" else Observer()
             observer.schedule(_TidyWatchHandler(self, gen), str(wdir), recursive=False)
             observer.daemon = True
             observer.start()

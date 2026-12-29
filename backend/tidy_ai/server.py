@@ -6,6 +6,7 @@ import os
 import platform
 import string
 import subprocess
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -58,17 +59,26 @@ auto_indexer = BackgroundAutoIndexer()
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    # 앱 시작 시 자동으로 백그라운드 인덱싱 + 실시간 감시 기동 (테스트에서는 환경변수로 비활성화 가능)
+    # Uvicorn이 포트를 즉시 연 뒤 백그라운드 스레드에서 자동 인덱싱·Watchdog 시작
+    # (macOS TCC 권한 팝업이 서버 기동을 막지 않도록 반드시 비동기 지연 실행)
+    startup_timer: threading.Timer | None = None
     if os.environ.get("TIDY_AI_DISABLE_AUTO_SYNC") != "1":
-        try:
-            db = ProfileDatabase("work")
-            if db.load_settings().auto_sync_enabled:
-                auto_indexer.start_background_sync("work")
-        except Exception:
-            pass
+        def _kickoff_sync() -> None:
+            try:
+                db = ProfileDatabase("work")
+                if db.load_settings().auto_sync_enabled:
+                    auto_indexer.start_background_sync("work")
+            except Exception:
+                pass
+
+        startup_timer = threading.Timer(1.2, _kickoff_sync)
+        startup_timer.daemon = True
+        startup_timer.start()
     try:
         yield
     finally:
+        if startup_timer is not None:
+            startup_timer.cancel()
         watcher_manager.stop()
         auto_indexer.stop()
 
