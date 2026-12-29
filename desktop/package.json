@@ -1,0 +1,31 @@
+{
+  "name": "smart-finder-desktop",
+  "version": "1.0.0",
+  "description": "Smart Finder — Local AI Finder with Self-Evolving Virtual Folders & RAG Search (macOS / Ubuntu / Windows)",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.1"
+  },
+  "build": {
+    "appId": "com.smartfinder.desktop",
+    "productName": "Smart Finder",
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.icns",
+      "target": ["dmg", "zip"]
+    },
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": ["nsis", "portable"]
+    },
+    "linux": {
+      "category": "Utility",
+      "icon": "assets/icon.png",
+      "target": ["AppImage", "deb"]
+    }
+  }
+}
