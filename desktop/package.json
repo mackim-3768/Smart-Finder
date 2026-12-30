@@ -40,6 +40,13 @@
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",
       "identity": null,
+      "extendInfo": {
+        "NSDownloadsFolderUsageDescription": "Smart Finder indexes files in your Downloads folder locally to build zero-move AI virtual folders and local RAG search.",
+        "NSDesktopFolderUsageDescription": "Smart Finder indexes files on your Desktop locally to build zero-move AI virtual folders and local RAG search.",
+        "NSDocumentsFolderUsageDescription": "Smart Finder indexes files in your Documents folder locally to build zero-move AI virtual folders and local RAG search.",
+        "NSRemovableVolumesUsageDescription": "Smart Finder can index files on external drives when you add them to watched folders.",
+        "NSNetworkVolumesUsageDescription": "Smart Finder can index files on mounted network volumes when you add them to watched folders."
+      },
       "artifactName": "Smart-Finder-Beta-1.0.0-macOS-${arch}.${ext}",
       "target": [
         {

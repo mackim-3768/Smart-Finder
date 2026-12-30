@@ -306,9 +306,10 @@ def build_virtual_tree(
     *,
     scan_dirs: list[Path] | None = None,
     mode: Literal["hybrid", "auto_cluster"] = "hybrid",
-    max_files: int = 10000,
+    max_files: int | None = None,
 ) -> VirtualTreeSnapshot:
-    """실제 파일을 옮기지 않고 인덱싱된 파일(최신순 최대 10,000개)로 AI 가상 폴더 트리 & 구조표 생성."""
+    """실제 파일을 옮기지 않고 인덱싱된 파일(최신순 최대 max_indexed_files개)로 AI 가상 폴더 트리 & 구조표 생성."""
+    effective_cap = max_files if max_files is not None else settings.max_indexed_files
     db.prune_hidden_files()
     if scan_dirs:
         for sd in scan_dirs:
@@ -318,12 +319,12 @@ def build_virtual_tree(
                     settings,
                     db,
                     recursive=True,
-                    max_files=max_files,
-                    include_git_projects=True,
+                    max_files=effective_cap,
+                    include_git_projects=settings.group_git_projects,
                 )
 
-    # 대용량 DB에서도 절대 멈추지 않도록 최근 수정순 상위 max_files개(기본 10,000개) 처리
-    candidate_records = db.list_recent_files(limit=max_files)
+    # 대용량 DB에서도 절대 멈추지 않도록 최근 수정순 상위 effective_cap개 처리
+    candidate_records = db.list_recent_files(limit=effective_cap)
     all_records = [
         r
         for r in candidate_records

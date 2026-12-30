@@ -45,10 +45,40 @@ export interface TidySettings {
   auto_threshold: number
   review_folder: string
   enable_filename_standardization: boolean
+  auto_sync_enabled?: boolean
+  max_indexed_files?: number
+  cluster_granularity?: 'compact' | 'balanced' | 'detailed'
+  min_cluster_size?: number
+  group_git_projects?: boolean
+  evolution_interval_minutes?: number
+  watched_source_dirs?: string[]
   weights: HybridWeights
   safety: SafetyConfig
   ai: AIProviderConfig
   categories: CategoryRule[]
+}
+
+export interface RootAuditReport {
+  path: string
+  name: string
+  status: 'ok' | 'cap_reached' | 'sync_needed' | 'permission_blocked' | 'missing' | 'error'
+  disk_top_items: number
+  disk_indexable_files: number
+  disk_git_projects: number
+  indexed_in_db: number
+  in_virtual_tree: number
+  excluded_breakdown: Record<string, number>
+  truncated: boolean
+}
+
+export interface CountAuditResponse {
+  profile: string
+  total_db_files: number
+  total_virtual_tree_files: number
+  total_virtual_folders: number
+  max_indexed_files: number
+  permission_blocked_count: number
+  roots: RootAuditReport[]
 }
 
 export interface HealthResponse {

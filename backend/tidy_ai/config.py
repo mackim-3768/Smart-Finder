@@ -91,6 +91,11 @@ class TidySettings(BaseModel):
     review_folder: str = "99. Review"
     enable_filename_standardization: bool = False
     auto_sync_enabled: bool = True
+    max_indexed_files: int = Field(default=10000, ge=500, le=20000)
+    cluster_granularity: Literal["compact", "balanced", "detailed"] = "balanced"
+    min_cluster_size: int = Field(default=3, ge=2, le=15)
+    group_git_projects: bool = True
+    evolution_interval_minutes: int = Field(default=3, ge=0, le=120)
     watched_source_dirs: list[str] = Field(default_factory=list)
     weights: HybridWeights = Field(default_factory=HybridWeights)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)

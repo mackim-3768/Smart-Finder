@@ -14,6 +14,7 @@ import {
   Loader2,
   Monitor,
   MoreHorizontal,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react'
 import { api } from './api'
@@ -21,7 +22,7 @@ import { useI18n } from './i18n'
 import { FinderView, MacFolderIcon, type FinderViewMode } from './components/FinderView'
 import { FolderPickerModal } from './components/FolderPickerModal'
 import { RagSearchBar } from './components/RagSearchBar'
-import { SettingsModal } from './components/SettingsModal'
+import { SettingsView } from './components/SettingsView'
 import { VirtualTreeBlueprintView } from './components/VirtualTreeBlueprintView'
 import type {
   EvolutionRunResult,
@@ -32,7 +33,7 @@ import type {
   VirtualTreeSnapshot,
 } from './types'
 
-type ActiveScreen = 'finder' | 'blueprint'
+type ActiveScreen = 'finder' | 'blueprint' | 'settings'
 
 export function App() {
   const { setLang, t } = useI18n()
@@ -62,7 +63,6 @@ export function App() {
     watched_dirs: string[]
   } | null>(null)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [scanPickerOpen, setScanPickerOpen] = useState(false)
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null)
   const moreRef = useRef<HTMLDivElement>(null)
@@ -335,9 +335,11 @@ export function App() {
   const titleText =
     screen === 'blueprint'
       ? t.aiFolderStructureTitle
-      : listing?.current === '__VIRTUAL__:'
-        ? t.allAiFolders
-        : listing?.breadcrumbs[listing.breadcrumbs.length - 1]?.name || 'Smart Finder'
+      : screen === 'settings'
+        ? t.settingsPageTitle
+        : listing?.current === '__VIRTUAL__:'
+          ? t.allAiFolders
+          : listing?.breadcrumbs[listing.breadcrumbs.length - 1]?.name || 'Smart Finder'
 
   return (
     <div className="h-screen w-screen flex bg-white text-[#1d1d1f] overflow-hidden">
@@ -469,6 +471,21 @@ export function App() {
             </span>
           </div>
         )}
+        {/* 사이드바 하단 전용 설정·튜닝 탭 버튼 */}
+        <div className="shrink-0 border-t border-[#e5e5ea] p-2">
+          <button
+            type="button"
+            onClick={() => setScreen(screen === 'settings' ? 'finder' : 'settings')}
+            className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] text-left transition ${
+              screen === 'settings'
+                ? 'bg-black/[0.08] text-[#1d1d1f] font-medium'
+                : 'text-[#6e6e73] hover:bg-black/[0.04] hover:text-[#1d1d1f]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#007aff] shrink-0" />
+            <span className="truncate">{t.sidebarSettings}</span>
+          </button>
+        </div>
       </aside>
 
       {/* ========== 우측 메인 창 (macOS Finder 딱 1줄 툴바 + 순백 콘텐츠) ========== */}
@@ -656,7 +673,7 @@ export function App() {
                     type="button"
                     onClick={() => {
                       setMoreMenuOpen(false)
-                      setSettingsOpen(true)
+                      setScreen('settings')
                     }}
                     className="w-full px-3 py-1.5 text-left hover:bg-[#007aff] hover:text-white"
                   >
@@ -705,7 +722,25 @@ export function App() {
 
         {/* 본문 */}
         <main className="flex-1 min-h-0 overflow-hidden">
-          {screen === 'blueprint' ? (
+          {screen === 'settings' ? (
+            <SettingsView
+              profile={profile}
+              settings={settings}
+              onChangeProfile={setProfile}
+              onAddWatchedFolder={() => setScanPickerOpen(true)}
+              onNotify={notify}
+              onSave={async (updated, resyncAfter) => {
+                const saved = await api.saveSettings(profile, updated)
+                setSettings(saved)
+                if (resyncAfter) {
+                  await api.triggerAutoSync({ profile, mode: virtualTree?.mode ?? 'hybrid' })
+                  notify(t.msgRescanStarted)
+                } else {
+                  notify(t.msgSettingsSaved)
+                }
+              }}
+            />
+          ) : screen === 'blueprint' ? (
             <VirtualTreeBlueprintView
               snapshot={virtualTree}
               evolutionRuns={evolutionRuns}
@@ -764,18 +799,6 @@ export function App() {
           notify(t.msgWatchFolderAdded(selected.split(/[\\/]/).pop() || selected))
         }}
         onClose={() => setScanPickerOpen(false)}
-      />
-
-      {/* 설정 모달 */}
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        onSave={async (updated) => {
-          const saved = await api.saveSettings(profile, updated)
-          setSettings(saved)
-          notify(t.msgSettingsSaved)
-        }}
-        onClose={() => setSettingsOpen(false)}
       />
     </div>
   )

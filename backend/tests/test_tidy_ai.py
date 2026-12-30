@@ -885,3 +885,22 @@ def test_git_project_folder_large_file_hidden_and_tokenizer(
     assert entries["Exynos-Validator"]["is_dir"] is True
     assert entries["Exynos-Validator"]["kind"] == "Git Project"
 
+    # /api/audit/counts 대조 API 검증 (실제 루트 파일 수 vs Smart Finder 인덱싱 수)
+    settings.watched_source_dirs = [str(root)]
+    settings.max_indexed_files = 10000
+    settings.cluster_granularity = "compact"
+    settings.min_cluster_size = 3
+    db.save_settings(settings)
+
+    audit_resp = client.get("/api/audit/counts", params={"profile": "work"})
+    assert audit_resp.status_code == 200
+    audit_data = audit_resp.json()
+    assert audit_data["max_indexed_files"] == 10000
+    assert len(audit_data["roots"]) == 1
+    root_rep = audit_data["roots"][0]
+    assert root_rep["disk_git_projects"] == 1
+    assert root_rep["disk_indexable_files"] == 3  # Exynos-Validator(1) + tokenizer.json(1) + big_dmg(1)
+    assert root_rep["indexed_in_db"] == 3
+    assert root_rep["status"] == "ok"
+
+

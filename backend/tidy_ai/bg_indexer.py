@@ -229,7 +229,12 @@ class BackgroundAutoIndexer:
             if added > 0:
                 with self._lock:
                     self._phase = "building_tree"
-                snap = build_virtual_tree(fast_settings, db, mode="hybrid", max_files=10000)
+                snap = build_virtual_tree(
+                    fast_settings,
+                    db,
+                    mode="hybrid",
+                    max_files=fast_settings.max_indexed_files,
+                )
                 with self._lock:
                     self._phase = "evolving"
                 evo_res, snap = run_evolution_pass(fast_settings, db)
@@ -264,7 +269,8 @@ class BackgroundAutoIndexer:
             fast_settings = settings.model_copy(deep=True)
             fast_settings.ai.ocr_enabled = False
 
-            per_dir_cap = max(1500, 10000 // max(1, len(target_dirs)))
+            max_cap = fast_settings.max_indexed_files
+            per_dir_cap = max(500, max_cap // max(1, len(target_dirs)))
             total_indexed = 0
 
             for idx, d in enumerate(target_dirs):
@@ -283,7 +289,7 @@ class BackgroundAutoIndexer:
                         db,
                         recursive=True,
                         max_files=per_dir_cap,
-                        include_git_projects=True,
+                        include_git_projects=fast_settings.group_git_projects,
                     )
                     total_indexed += len(recs)
                     with self._lock:
@@ -296,7 +302,7 @@ class BackgroundAutoIndexer:
                 self._phase = "building_tree"
                 self._current_dir = ""
 
-            snap = build_virtual_tree(fast_settings, db, mode=mode, max_files=10000)
+            snap = build_virtual_tree(fast_settings, db, mode=mode, max_files=max_cap)
 
             # 초기 트리 구축 직후 1세대 자기 진화(재배치 · 병합 · 분화) 자동 실행!
             with self._lock:
@@ -316,7 +322,9 @@ class BackgroundAutoIndexer:
             with self._lock:
                 self._running = False
                 self._phase = "idle"
-            self._schedule_next_evolution(profile)
+            interval_min = getattr(settings, "evolution_interval_minutes", 3)
+            if interval_min > 0:
+                self._schedule_next_evolution(profile, delay_seconds=float(interval_min * 60))
 
     def _schedule_next_evolution(self, profile: str, delay_seconds: float = 180.0) -> None:
         """유휴 상태에서 주기적으로(기본 3분) 폴더 구조를 재점검하며 계속 진화."""

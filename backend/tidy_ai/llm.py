@@ -99,33 +99,60 @@ class LocalLLMHelper:
         return folder, reason
 
     def _name_cluster_builtin(self, records: list[FileRecord], cluster_idx: int) -> tuple[str, str]:
+        noisy_cluster_tokens = {
+            "bool", "int", "float", "str", "bin", "png", "jpg", "jpeg", "gif", "webp",
+            "pdf", "docx", "pptx", "xlsx", "txt", "json", "yaml", "yml", "csv", "zip",
+            "tmp", "temp", "data", "file", "files", "true", "false", "null", "none",
+            "image", "img", "var", "def", "class", "return", "import", "from", "const",
+            "type", "index", "config", "item", "items", "value", "values", "name", "path",
+            "new", "old", "test", "copy", "default", "output", "input", "result", "log",
+            "hdr", "pro", "snc", "npy", "trk", "onnx", "back_end",
+        }
+
+        def _is_clean_topic_token(tok: str) -> bool:
+            low = tok.strip().lower()
+            if len(low) < 2 or len(low) > 22:
+                return False
+            if low in noisy_cluster_tokens:
+                return False
+            if low.isdigit():
+                return False
+            # 기계 생성 해시/버전성 긴 토큰(언더바 2개 이상 + 숫자 혼재) 제외
+            if low.count("_") >= 2 and any(ch.isdigit() for ch in low):
+                return False
+            if re.fullmatch(r"[0-9a-f]{8,}", low):
+                return False
+            return True
+
         kw_counter: Counter[str] = Counter()
         mime_counter: Counter[str] = Counter()
         for rec in records:
             mime_counter[rec.mime_group] += 1
             for kw in rec.keywords[:8]:
-                kw_counter[kw] += 1
+                if _is_clean_topic_token(kw):
+                    kw_counter[kw] += 1
 
-        top_kws = [kw for kw, _ in kw_counter.most_common(3)]
-        top_mime = mime_counter.most_common(1)[0][0] if mime_counter else "Files"
-        mime_korean = {
-            "presentation": "발표·기획",
-            "document": "문서",
-            "spreadsheet": "데이터·표",
-            "image": "이미지",
-            "code": "코드",
-            "archive": "패키지",
-            "text": "메모",
-        }.get(top_mime, "자료")
+        top_kws = [kw for kw, _ in kw_counter.most_common(2)]
+        top_mime = mime_counter.most_common(1)[0][0] if mime_counter else "other"
+        mime_label = {
+            "presentation": "Slides",
+            "document": "Docs",
+            "spreadsheet": "Sheets",
+            "image": "Images",
+            "code": "Code",
+            "git_project": "Projects",
+            "archive": "Archives",
+            "text": "Notes",
+        }.get(top_mime, "Files")
 
         if len(top_kws) >= 2:
-            folder = f"05. Auto Clusters/{top_kws[0]}/{top_kws[1]}_{mime_korean}"
+            folder = f"05. Auto Clusters/{top_kws[0]}_{top_kws[1]}"
         elif len(top_kws) == 1:
-            folder = f"05. Auto Clusters/{top_kws[0]}_{mime_korean}"
+            folder = f"05. Auto Clusters/{top_kws[0]}_{mime_label}"
         else:
-            folder = f"05. Auto Clusters/Cluster_{cluster_idx + 1}_{mime_korean}"
+            folder = f"05. Auto Clusters/{mime_label}_{cluster_idx + 1}"
 
-        reason = f"유사 파일 {len(records)}개 군집화 (핵심 키워드: {', '.join(top_kws) or '메타데이터'})"
+        reason = f"유사 파일 {len(records)}개 군집화 (핵심 키워드: {', '.join(top_kws) or mime_label})"
         return sanitize_relative_folder(folder), reason
 
 

@@ -1300,6 +1300,172 @@ def api_evolution_run(profile: str = Query(default="work")) -> dict:
     }
 
 
+def _audit_single_root(
+    root: Path,
+    settings: TidySettings,
+    indexed_in_db: int,
+    in_virtual_tree: int,
+    max_walk: int = 15000,
+) -> dict:
+    """단일 루트 폴더의 실제 디스크 파일 수 vs Smart Finder 인덱싱 수를 안전하게 대조 (TCC 타임아웃 방어)."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
+    from .safety import check_dir_exclusion, check_file_exclusion, is_git_repository_dir
+
+    def _scan_worker() -> dict:
+        if not root.exists() or not root.is_dir():
+            return {"status": "missing"}
+
+        top_items = 0
+        for e in os.scandir(root):
+            if not e.name.startswith("."):
+                top_items += 1
+
+        indexable = 0
+        git_projects = 0
+        excluded: dict[str, int] = {}
+        walked = 0
+        truncated = False
+
+        queue: deque[Path] = deque([root])
+        while queue:
+            cur = queue.popleft()
+            try:
+                entries = list(os.scandir(cur))
+            except PermissionError:
+                if cur == root:
+                    return {"status": "permission_blocked"}
+                excluded["unreadable"] = excluded.get("unreadable", 0) + 1
+                continue
+            except OSError:
+                continue
+
+            for entry in entries:
+                walked += 1
+                if walked > max_walk:
+                    truncated = True
+                    break
+                ep = Path(entry.path)
+                if entry.is_symlink() and not settings.safety.follow_symlinks:
+                    excluded["symlink"] = excluded.get("symlink", 0) + 1
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if is_git_repository_dir(ep):
+                        if settings.group_git_projects:
+                            git_projects += 1
+                            indexable += 1
+                        else:
+                            excluded["git_project"] = excluded.get("git_project", 0) + 1
+                        continue
+                    excl, _, cat = check_dir_exclusion(ep, settings.safety, skip_hidden=True)
+                    if excl:
+                        k = cat or "excluded_dir"
+                        excluded[k] = excluded.get(k, 0) + 1
+                        continue
+                    queue.append(ep)
+                elif entry.is_file(follow_symlinks=False):
+                    excl, _, cat = check_file_exclusion(ep, settings.safety, allow_large_metadata=True)
+                    if excl:
+                        k = cat or "excluded_dir"
+                        excluded[k] = excluded.get(k, 0) + 1
+                        continue
+                    indexable += 1
+            if truncated:
+                break
+
+        return {
+            "status": "ok",
+            "disk_top_items": top_items,
+            "disk_indexable_files": indexable,
+            "disk_git_projects": git_projects,
+            "excluded_breakdown": excluded,
+            "truncated": truncated,
+        }
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(_scan_worker)
+    try:
+        res = fut.result(timeout=2.2)
+    except FuturesTimeoutError:
+        res = {"status": "permission_blocked"}
+    except PermissionError:
+        res = {"status": "permission_blocked"}
+    except Exception as exc:
+        res = {"status": "error", "error": str(exc)}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    status = res.get("status", "ok")
+    disk_indexable = int(res.get("disk_indexable_files", 0))
+    if status == "ok":
+        if disk_indexable > indexed_in_db:
+            if indexed_in_db >= settings.max_indexed_files or res.get("truncated"):
+                status = "cap_reached"
+            else:
+                status = "sync_needed"
+
+    return {
+        "path": str(root),
+        "name": root.name or str(root),
+        "status": status,
+        "disk_top_items": int(res.get("disk_top_items", 0)),
+        "disk_indexable_files": disk_indexable,
+        "disk_git_projects": int(res.get("disk_git_projects", 0)),
+        "indexed_in_db": indexed_in_db,
+        "in_virtual_tree": in_virtual_tree,
+        "excluded_breakdown": res.get("excluded_breakdown", {}),
+        "truncated": bool(res.get("truncated", False)),
+    }
+
+
+@app.get("/api/audit/counts")
+def api_audit_counts(profile: str = Query(default="work")) -> dict:
+    """실제 감시 루트 폴더의 디스크 파일 수 vs Smart Finder 인덱싱/가상 트리 파일 수 정밀 대조."""
+    db = _get_db(profile)
+    settings = db.load_settings()
+    roots = auto_indexer.resolve_watch_dirs(settings)
+    snap = load_or_build_virtual_tree(settings, db)
+
+    # DB 전체 경로 및 가상 트리 경로 집계 (단일 패스)
+    vt_counts: dict[str, int] = {}
+    root_strs = [str(r.resolve()) for r in roots]
+    for m in snap.mappings:
+        for rs in root_strs:
+            if m.source_path == rs or m.source_path.startswith(rs + os.sep):
+                vt_counts[rs] = vt_counts.get(rs, 0) + 1
+                break
+
+    db_counts: dict[str, int] = {}
+    with db.connect() as conn:
+        for rs in root_strs:
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM files WHERE path = ? OR path LIKE ?",
+                (rs, rs + os.sep + "%"),
+            ).fetchone()[0]
+            db_counts[rs] = int(cnt)
+
+    root_reports = [
+        _audit_single_root(
+            r.resolve(),
+            settings,
+            indexed_in_db=db_counts.get(str(r.resolve()), 0),
+            in_virtual_tree=vt_counts.get(str(r.resolve()), 0),
+        )
+        for r in roots
+    ]
+
+    return {
+        "profile": sanitize_profile_name(profile),
+        "total_db_files": db.count_files(),
+        "total_virtual_tree_files": snap.total_files,
+        "total_virtual_folders": snap.total_folders,
+        "max_indexed_files": settings.max_indexed_files,
+        "permission_blocked_count": sum(1 for r in root_reports if r["status"] == "permission_blocked"),
+        "roots": root_reports,
+    }
+
+
 @app.post("/api/rag/query")
 def api_rag_query(req: RagQueryRequest) -> dict:
     """Finder 상단 통합 검색창의 Local RAG 질의응답."""

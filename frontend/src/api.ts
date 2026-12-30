@@ -1,6 +1,7 @@
 import type {
   BatchRecord,
   BrowseResponse,
+  CountAuditResponse,
   EvolutionRunResult,
   FinderDetailResponse,
   FinderFavorite,
@@ -308,6 +309,11 @@ export const api = {
     return request<{ evolution: EvolutionRunResult; virtual_tree: VirtualTreeSnapshot }>(
       `/api/evolution/run?profile=${encodeURIComponent(profile)}`,
       { method: 'POST' },
+    )
+  },
+  auditCounts(profile: string) {
+    return request<CountAuditResponse>(
+      `/api/audit/counts?profile=${encodeURIComponent(profile)}`,
     )
   },
 }

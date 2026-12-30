@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('tidyDesktop', {
     ipcRenderer.on('focus-rag-search', handler)
     return () => ipcRenderer.removeListener('focus-rag-search', handler)
   },
+  openMacPrivacySettings: () => ipcRenderer.invoke('open-mac-privacy-settings'),
 })

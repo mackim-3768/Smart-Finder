@@ -250,9 +250,13 @@ def build_prototypes(
 def _cluster_unassigned_files(
     records: list[FileRecord],
     vectors: dict[str, np.ndarray],
+    *,
+    min_cluster_size: int = 2,
+    granularity: str = "balanced",
 ) -> dict[int, list[FileRecord]]:
     """HDBSCAN (대규모 시 MiniBatchKMeans, 소규모 시 Agglomerative 폴백)으로 유사 파일 자동 그룹화."""
-    if len(records) < 2:
+    eff_min = max(2, min(min_cluster_size, len(records)))
+    if len(records) < eff_min:
         return {}
 
     mat = np.stack([vectors[r.id] for r in records], axis=0).astype(np.float64)
@@ -260,22 +264,26 @@ def _cluster_unassigned_files(
     norms[norms < 1e-8] = 1.0
     mat_norm = mat / norms
 
+    divisor = {"compact": 85, "balanced": 45, "detailed": 22}.get(granularity, 45)
+    max_k = {"compact": 18, "balanced": 32, "detailed": 56}.get(granularity, 32)
+    dist_thresh = {"compact": 0.66, "balanced": 0.58, "detailed": 0.46}.get(granularity, 0.58)
+
     labels: np.ndarray
     if len(records) > 600:
         # 10,000개 규모에서도 O(N·K) 초고속 동작 (Agglomerative O(N^2) 메모리 폭발 방지)
         try:
-            k = min(36, max(8, len(records) // 45))
+            k = min(max_k, max(6, len(records) // divisor))
             km = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=512, n_init="auto")
             raw_labels = km.fit_predict(mat_norm)
             counts: dict[int, int] = {}
             for lb in raw_labels:
                 counts[int(lb)] = counts.get(int(lb), 0) + 1
-            labels = np.array([int(lb) if counts[int(lb)] >= 2 else -1 for lb in raw_labels])
+            labels = np.array([int(lb) if counts[int(lb)] >= eff_min else -1 for lb in raw_labels])
         except Exception:
             labels = np.full(len(records), -1)
-    elif len(records) >= 5:
+    elif len(records) >= max(5, eff_min * 2):
         try:
-            clusterer = HDBSCAN(min_cluster_size=2, min_samples=1, metric="euclidean")
+            clusterer = HDBSCAN(min_cluster_size=eff_min, min_samples=1, metric="euclidean")
             labels = clusterer.fit_predict(mat_norm)
         except Exception:
             labels = np.full(len(records), -1)
@@ -283,22 +291,21 @@ def _cluster_unassigned_files(
         labels = np.full(len(records), -1)
 
     # HDBSCAN이 소규모 데이터에서 모두 노이즈(-1)로 둔 경우 코사인 거리 기반 계층 군집으로 보완
-    if int(np.max(labels)) < 0 and 2 <= len(records) <= 600:
+    if int(np.max(labels)) < 0 and eff_min <= len(records) <= 600:
         sim_matrix = np.clip(mat_norm @ mat_norm.T, -1.0, 1.0)
         dist_matrix = np.maximum(0.0, 1.0 - sim_matrix)
         try:
             agg = AgglomerativeClustering(
                 n_clusters=None,
-                distance_threshold=0.58,
+                distance_threshold=dist_thresh,
                 metric="precomputed",
                 linkage="average",
             )
             raw_labels = agg.fit_predict(dist_matrix)
-            # 2개 이상 묶인 클러스터만 유효 클러스터로 채택
             counts: dict[int, int] = {}
             for lb in raw_labels:
                 counts[int(lb)] = counts.get(int(lb), 0) + 1
-            labels = np.array([int(lb) if counts[int(lb)] >= 2 else -1 for lb in raw_labels])
+            labels = np.array([int(lb) if counts[int(lb)] >= eff_min else -1 for lb in raw_labels])
         except Exception:
             labels = np.full(len(records), -1)
 
@@ -331,7 +338,12 @@ def classify_files(
 
     if mode == "auto_cluster":
         # Mode B: 전체 파일을 임베딩 군집화 후 AI 폴더명 생성
-        clusters = _cluster_unassigned_files(records, vectors)
+        clusters = _cluster_unassigned_files(
+            records,
+            vectors,
+            min_cluster_size=min(settings.min_cluster_size, 2) if len(records) <= 10 else settings.min_cluster_size,
+            granularity=settings.cluster_granularity,
+        )
         assigned_ids: set[str] = set()
         for cid, members in clusters.items():
             folder_name, cluster_reason = llm_helper.name_cluster(members, cid)
@@ -513,7 +525,12 @@ def classify_files(
 
     # Hybrid 모드에서는 전혀 매칭되지 않은 저신뢰 파일들끼리 군집화해 신규 폴더 제안
     if mode == "hybrid" and len(low_confidence_records) >= 2:
-        clusters = _cluster_unassigned_files(low_confidence_records, vectors)
+        clusters = _cluster_unassigned_files(
+            low_confidence_records,
+            vectors,
+            min_cluster_size=min(settings.min_cluster_size, 2) if len(low_confidence_records) <= 10 else settings.min_cluster_size,
+            granularity=settings.cluster_granularity,
+        )
         for cid, members in clusters.items():
             folder_name, cluster_reason = llm_helper.name_cluster(members, cid)
             for rec in members:

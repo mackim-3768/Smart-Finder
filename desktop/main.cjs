@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron')
 const { spawn } = require('child_process')
 const http = require('http')
 const path = require('path')
@@ -265,6 +265,11 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return
+  ipcMain.handle('open-mac-privacy-settings', async () => {
+    await shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders',
+    )
+  })
   app.setAboutPanelOptions({
     applicationName: 'Smart Finder',
     applicationVersion: 'Beta-1.0.0',
