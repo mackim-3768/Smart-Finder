@@ -1,0 +1,16 @@
+pub mod audit;
+pub mod bg_indexer;
+pub mod classifier;
+pub mod config;
+pub mod db;
+pub mod dedup;
+pub mod embeddings;
+pub mod evolution;
+pub mod extractors;
+pub mod i18n;
+pub mod models;
+pub mod rag;
+pub mod safety;
+pub mod scanner;
+pub mod ui;
+pub mod virtual_tree;

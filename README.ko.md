@@ -1,70 +1,81 @@
-<p align="center">
-  <img src="desktop/assets/icon.png" alt="Smart Finder Icon" width="140" />
-</p>
+# Smart Finder (macOS 전용 · 100% Pure Rust)
 
-<h1 align="center">Smart Finder</h1>
+> **언어**: [English](README.md) | **한국어**
 
-<p align="center">
-  <strong>macOS 전용 Local-First AI Finder — Zero-Move 지속 진화형 가상 폴더 &amp; RAG 검색</strong><br/>
-  macOS Only (Apple Silicon <code>arm64</code> · macOS 12+)<br/><br/>
-  <a href="README.md">English</a> | <strong>한국어</strong>
-</p>
+**Smart Finder**는 **100% 순수 Rust 단일 언어**로 제작된 **macOS 전용** 로컬 퍼스트 AI 파인더입니다. (Python, Node.js, Electron 의존성 0%)
+파일을 아무 폴더에나 저장해 두어도 Smart Finder가 로컬에서 실제 내용을 이해하고 **파일을 옮기지 않는(Zero-Move) 스스로 진화하는 AI 가상 폴더 트리**로 자동 구성하며, 상단 **`⌘K` 로컬 RAG 자연어 검색**으로 즉시 파일을 찾아줍니다.
 
 ---
 
-**Smart Finder**는 파일을 직접 폴더마다 정리해 옮길 필요 없이, 아무 곳에나 저장해 둔 로컬 파일들의 **실제 내부 콘텐츠**를 AI가 백그라운드에서 읽고 분석해 **프로젝트·작업 연관성 기반의 가상 폴더 트리**를 자동으로 구성하고, 시간이 지날수록 스스로 폴더 구조를 **지속 진화(재배치 · 병합 · 분화)**시키는 **macOS 전용** 로컬 AI 데스크탑 파일 탐색기입니다.
+## 왜 100% Pure Rust인가요?
 
-## 다운로드 (macOS 설치 파일 — Beta-1.0.0)
-
-Python과 로컬 AI 엔진이 모두 내장된 macOS 설치 파일(`.dmg`)을 [**GitHub Releases (`Beta-1.0.0`)**](https://github.com/mackim-3768/Smart-Finder/releases/tag/Beta-1.0.0)에서 바로 다운로드할 수 있습니다.
-
-1. **`Smart-Finder-Beta-1.0.0-macOS-arm64.dmg`** 다운로드
-2. `.dmg`를 열어 **Smart Finder**를 **응용 프로그램(Applications)** 폴더로 드래그
-3. 최초 실행 시(미서명 Beta 빌드): macOS 보안 경고가 뜨면 **우클릭 → 열기** 또는 터미널에서 1회 실행:
-   ```bash
-   xattr -cr "/Applications/Smart Finder.app"
-   ```
-
----
-
-## 핵심 특징
-
-- **macOS Finder 그대로의 깔끔한 UX**
-  - 아이콘 보기 · 목록 보기 · **계층(Miller Columns) 보기** 3종 뷰 및 파일 선택 시 자연스러운 미리보기
-  - macOS 네이티브 타이틀바, 학사모 Finder 앱 아이콘 및 Dock 고정 지원
-  - **다국어 UI 지원 (기본 `en` 영어, 설정에서 `ko` 한국어 전환 가능)**
-- **Zero-Move AI 가상 폴더 트리 & 구조표**
-  - **원본 파일은 1바이트도 이동하지 않습니다.** (`Downloads` · `Desktop` · `Documents` 등 아무 데나 저장해도 OK)
-  - AI가 프로젝트·작업 연관성(Hybrid Scoring + HDBSCAN 군집)으로 가상 폴더 트리와 **AI 폴더 트리 구조표(작업 응집도 %, 설계 근거, Markdown 내보내기)**를 자동 생성
-  - 가상 폴더에서 파일을 더블클릭하면 실제 디스크의 원본 파일이 바로 열립니다.
-- **지속 진화형 백그라운드 인덱서 (`Continuous Evolution`)**
-  - 앱 실행 시 백그라운드 자동 인덱싱 + 실시간 파일 감시 시작
-  - 주기적으로 전체 구조를 재점검하며 **미분류(`99. Review`) 파일 자동 구제 재배치**, **유사 군집 자동 병합**, **비대·혼합 폴더 자동 분화**를 세대별(1세대, 2세대…)로 기록하며 진화
-  - 사용자가 수동 지정한 폴더는 절대 덮어쓰지 않고 피드백으로 학습
-- **상단 통합 Local RAG 검색 (`⌘K`)**
-  - 파일 이름이 기억나지 않아도 자연어로 질문하면 로컬 문서 근거(`[1]`, `[2]` 인용) 기반 답변과 근거 파일을 즉시 반환하고, 클릭 시 Finder가 해당 파일 위치로 점프
-- **멀티포맷 콘텐츠 추출 & 개발자 Mac 안전장치**
-  - PDF(PyMuPDF + OCR 폴백), PPTX(슬라이드·표·노트), DOCX, XLSX, HWPX/HWP, 이미지(Pillow `dHash` + OCR), 코드·텍스트, ZIP/TAR 내부 목록
-  - `.git` 프로젝트, `node_modules`, `.venv`, `.ssh`, `.aws`, `.env`/인증키, macOS 시스템 폴더, 심볼릭 링크 자동 보호 · 외부 인터넷 AI API 기본 차단 · 회사(`work`)/개인(`personal`) SQLite 인덱스 분리
+- **단일 네이티브 Mach-O 바이너리 (~11 MB, DMG ~7.2 MB)**: Electron/Chromium, Python 가상환경, 로컬 HTTP 서버 구동 대기 시간이 전혀 없습니다.
+- **macOS 네이티브 Finder UI**: 순백 라이트 테마의 **계층(Miller Columns) · 목록 · 아이콘** 뷰, **Quick Look** 실제 이미지 썸네일, macOS 네이티브 폴더 선택기(`rfd`), 선명한 한글/영문 시스템 폰트(`AppleSDGothicNeo`)를 제공합니다.
+- **Zero-Move 가상 폴더**: 원본 파일은 디스크에서 단 1바이트도 이동하거나 삭제하지 않습니다. AI 가상 폴더 트리로 프로젝트별 구조를 탐색하고 원본 파일을 바로 열 수 있습니다.
+- **스스로 진화하는 AI 구조**: 백그라운드 진화 엔진(`Rehome` / `Merge` / `Split`)이 주기적으로 구조를 정교화하며, 사용자가 직접 수정한 폴더(`manual_override`)는 절대 덮어쓰지 않습니다.
+- **Git 프로젝트 폴더 단위 그룹화**: `.git` 저장소는 내부 소스 파일 수천 개를 풀지 않고 **단일 읽기 전용 `Git Project` 폴더 1개**로 묶어 관리합니다(`.git/config` 내 인증 토큰 자동 제거).
+- **설정 및 파일 수 감사 (`Settings & Tuning`)**:
+  - **폴더 및 파일 수 감사**: 실제 디스크 파일 수 vs Smart Finder DB 인덱싱 수 1:1 비교 및 macOS 권한(TCC) 진단 + 시스템 설정 원클릭 이동
+  - **AI 및 군집화 튜닝**: 최대 인덱싱 파일 수(`500 ~ 20,000`, 기본 `10,000`), 자동 분류 기준 점수, 군집 세분화, 5축 하이브리드 가중치 조절
+  - **프로젝트 폴더 규칙**: 사용자 맞춤 폴더 분류 키워드 추가/삭제
+  - **일반 · 모델 · 안전**: 기본 영어(`en`) / **한국어(`ko`) 즉시 전환**, 로컬/Tailscale 사설 Ollama 연동
+- **100% 로컬 퍼스트 보안**: 외부 클라우드 AI API 호출 기본 차단. 내장 Rust 512차원 다국어 임베딩 및 추출형 RAG로 완전 오프라인 동작합니다.
 
 ---
 
-## 언어 변경 (English / 한국어)
+## 빠른 시작 (macOS)
 
-기본 언어는 **English (`en`)**입니다.  
-우측 상단 **`···` → `Settings (Language · Ollama · Rules)...`**에서 **한국어 (`ko`)**로 즉시 전환하고 저장할 수 있습니다.
+### 요구 사항
+- macOS 13.0+ (Ventura 이상)
+- Rust 툴체인 (`rustup` / `cargo`)
 
----
-
-## 소스에서 빌드 (macOS 개발자용)
-
+### 소스에서 바로 실행
 ```bash
-# 개발 모드로 데스크탑 앱 실행
-./scripts/start-desktop.sh
-
-# 독립 실행형 macOS .dmg / .zip 설치 파일 빌드 (desktop/release/)
-./scripts/build-mac-release.sh
-
-# 백엔드 테스트 실행
-cd backend && .venv/bin/pytest -v
+git clone https://github.com/mackim-3768/Smart-Finder.git
+cd Smart-Finder
+cargo run --release
 ```
+
+### CLI 파일 수 감사 확인
+```bash
+cargo run --release -- --audit
+```
+
+### 테스트 실행
+```bash
+cargo test
+```
+
+### macOS `.app` / `.dmg` / `.zip` 설치 파일 빌드
+```bash
+chmod +x scripts/build-mac-release.sh
+./scripts/build-mac-release.sh Beta-1.0.1
+```
+
+생성 산출물 (`release/`):
+- `release/Smart Finder.app`
+- `release/Smart-Finder-Beta-1.0.1-macOS-arm64.dmg`
+- `release/Smart-Finder-Beta-1.0.1-macOS-arm64.zip`
+- `release/SHA256SUMS.txt`
+
+`/Applications` 설치:
+```bash
+ditto "release/Smart Finder.app" "/Applications/Smart Finder.app"
+xattr -cr "/Applications/Smart Finder.app"
+open -a "/Applications/Smart Finder.app"
+```
+
+---
+
+## SDD 스펙 정의서 (`specs/`)
+
+- [`specs/constitution.md`](specs/constitution.md) — 100% Pure Rust, 로컬 퍼스트, 개발자 맥 안전 불변 규칙
+- [`specs/requirements.md`](specs/requirements.md) — 사용자 스토리 및 수용 기준
+- [`specs/design.md`](specs/design.md) — 단일 바이너리 Rust 아키텍처 및 데이터 스키마
+- [`specs/tasks.md`](specs/tasks.md) — 구현 및 마이그레이션 체크리스트
+
+---
+
+## 라이선스
+
+MIT

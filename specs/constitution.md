@@ -36,28 +36,29 @@
 - 어두운 대시보드 카드·다중 툴바를 메인 Finder 화면에 노출하지 않는다. 고급·튜닝 기능은 좌측 하단 **전용 `Settings & Tuning` 탭**과 우측 상단 `···` 메뉴로 분리한다.
 - 기본 UI 언어는 **English (`en`)**이며, 설정에서 **한국어 (`ko`)**로 즉시 전환 가능해야 한다.
 
-### C-05. macOS Runtime & Non-Blocking Stability
-- 백엔드 서버(`uvicorn`)는 기동 시 백그라운드 인덱서나 macOS TCC 권한 대기 때문에 HTTP 포트(`127.0.0.1:8742`) 바인딩이 지연되어서는 안 된다.
-- macOS에서는 `_watchdog_fsevents` C 확장의 GIL 교착을 원천 방지하기 위해 `PollingObserver`를 사용한다.
-- `10,000`개 규모 인덱싱·군집화·응집도·진화 연산에서 O(N²) 메모리/시간 폭발이 발생하지 않도록 O(N) / `MiniBatchKMeans` / 벡터화 경로를 유지한다.
-- 패키징된 `Smart Finder.app`은 외부 Python/Node 설치 없이 단독 실행(Electron + PyInstaller 백엔드 + 정적 프론트엔드 번들)되어야 하며, `Info.plist`에 macOS TCC 권한 설명 키(`NS*FolderUsageDescription`)를 반드시 포함한다.
+### C-05. Pure Rust Single-Language Native macOS Runtime
+- **단일 언어 원칙**: 프로젝트 전체 소스 코드는 **100% Pure Rust**로 작성한다(Python, JavaScript, TypeScript, HTML, CSS, Electron 런타임 없음).
+- 백그라운드 인덱서, macOS TCC 폴더 검사, AI 군집화·진화는 모두 별도 스레드(`std::thread`)에서 실행되며 UI 메인 스레드(60fps `eframe`/`egui`)를 절대 블로킹하지 않는다.
+- macOS에서는 FSEvents C 바인딩 대신 순수 Rust 폴링 감시 스레드를 사용해 TCC 권한 대기 시 교착을 원천 차단한다.
+- `10,000`개 규모 인덱싱·군집화·응집도·진화 연산에서 O(N²) 메모리/시간 폭발이 발생하지 않도록 O(N) / Mini-Batch K-Means / 병렬(`rayon`) 경로를 유지한다.
+- 패키징된 `Smart Finder.app`은 단일 Rust 네이티브 Mach-O 바이너리(`arm64`)와 앱 아이콘(`icon.icns`), macOS TCC 권한 설명(`Info.plist`)만으로 구성되어 외부 런타임 없이 즉시 기동(`<200ms`)된다.
 
 ---
 
-## 3. 기술 스택 제약 (Technology Constraints)
+## 3. 기술 스택 제약 (Technology Constraints — Pure Rust Only)
 
-| 계층 | 허용 기술 | 비고 |
+| 계층 | 허용 기술 (100% Rust Crates) | 비고 |
 |---|---|---|
-| Desktop Shell | Electron 33.x + `electron-builder` (macOS `arm64` `.dmg` / `.zip`) | `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` |
-| Frontend UI | React 18 + TypeScript + Vite + Tailwind CSS + Lucide Icons | 다국어 `i18n.tsx` (`en` 기본 / `ko`) |
-| Local Backend | Python 3.12 + FastAPI + Uvicorn + Pydantic v2 + SQLite | PyInstaller `--onedir` 독립 바이너리 번들 |
-| AI / ML | Builtin 512d Multilingual Hybrid Embedding + Ollama(선택) + `scikit-learn` (`HDBSCAN`, `MiniBatchKMeans`, `AgglomerativeClustering`) | 오프라인 기본 동작 필수 |
-| Extractors | PyMuPDF, `python-docx`, `python-pptx`, `openpyxl`, Pillow(`dHash`), ZIP/TAR, HWPX XML | 대용량(>200MB)은 고속 부분 해시 + 메타데이터 전용 |
+| Native Desktop UI | `eframe` + `egui` + `egui_extras` | 순백 macOS Finder 라이트 테마, macOS 시스템 한글 폰트(`AppleSDGothicNeo.ttc`) 동적 로드, Retina HiDPI |
+| Database | `rusqlite` (`bundled`) | SQLite 정적 내장, 프로필별 DB 분리 (`~/.tidy_ai/profiles/<profile>/smart_finder.db`) |
+| Content Extractors | `zip` + `quick-xml` (DOCX/PPTX/XLSX/HWPX/ZIP), `lopdf` (PDF), `image` (썸네일 + `dHash`), 순수 Rust 코드/텍스트 파서 | 대용량(>200MB) 고속 부분 SHA-256 + 메타데이터 |
+| AI / ML / Search | 순수 Rust 512d 다국어 하이브리드 임베딩 + 5축 Hybrid Scoring + 코사인/K-Means 군집화 + 지속 진화 + Extractive RAG + `ureq`(선택적 로컬 Ollama) | 외부 모델 없이 오프라인 즉시 동작 |
+| Concurrency & Crypto | `rayon`, `sha2`, `unicode-normalization`, `serde`, `serde_json`, `chrono`, `uuid` | macOS NFD→NFC 정규화, 멀티코어 병렬 인덱싱 |
 
 ---
 
 ## 4. 변경 거버넌스 (SDD Change Gate)
 
 1. 새로운 기능 추가·동작 변경·버그 수정 전 반드시 `specs/requirements.md`와 `specs/design.md`를 먼저 갱신한다.
-2. 모든 기능 요구사항은 **EARS 구문**(`WHEN` / `WHILE` / `IF` / `WHERE` / `SHALL`)과 검증 가능한 수용 기준(Acceptance Criteria)을 가진다.
-3. 코드 변경 후에는 `frontend` 빌드(`tsc && vite build`), `backend` 회귀 테스트(`pytest`), 데스크탑 구문 검증(`node --check`)을 모두 통과해야 완료로 인정한다.
+2. 모든 기능 요구사항은 **EARS 구문**(`WHEN` / `WHILE` / `IF` / `WHERE` + `SHALL`)과 검증 가능한 수용 기준(Acceptance Criteria)을 가진다.
+3. 코드 변경 후에는 `cargo test`와 `cargo build --release`를 모두 통과해야 완료로 인정한다.
