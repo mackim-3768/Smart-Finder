@@ -322,6 +322,26 @@ pub fn scan_directory(
     max_files: usize,
     include_git_projects: bool,
 ) -> (Vec<FileRecord>, ScanSummary) {
+    scan_directory_with_progress(
+        source_dir,
+        settings,
+        db,
+        recursive,
+        max_files,
+        include_git_projects,
+        None,
+    )
+}
+
+pub fn scan_directory_with_progress(
+    source_dir: &Path,
+    settings: &TidySettings,
+    db: &ProfileDatabase,
+    recursive: bool,
+    max_files: usize,
+    include_git_projects: bool,
+    on_progress: Option<&dyn Fn(usize)>,
+) -> (Vec<FileRecord>, ScanSummary) {
     let t0 = Instant::now();
     let root = source_dir
         .canonicalize()
@@ -478,6 +498,11 @@ pub fn scan_directory(
                             let _ = db.upsert_file(&proj);
                             records.push(proj);
                             total_scanned += 1;
+                            if let Some(cb) = on_progress {
+                                if records.len() % 20 == 0 {
+                                    cb(records.len());
+                                }
+                            }
                         }
                     } else {
                         rec_excl(ExcludedFileInfo {
@@ -524,6 +549,11 @@ pub fn scan_directory(
                     Ok(rec) => {
                         let _ = db.upsert_file(&rec);
                         records.push(rec);
+                        if let Some(cb) = on_progress {
+                            if records.len() % 20 == 0 {
+                                cb(records.len());
+                            }
+                        }
                     }
                     Err(info) => rec_excl(info),
                 }

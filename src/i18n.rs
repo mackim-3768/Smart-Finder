@@ -91,4 +91,20 @@ impl Text {
     pub fn status_cap(&self) -> &'static str { self.pick("Cap Reached", "상한 도달") }
     pub fn status_blocked(&self) -> &'static str { self.pick("macOS Permission Needed", "macOS 권한 필요") }
     pub fn status_missing(&self) -> &'static str { self.pick("Missing", "폴더 없음") }
+
+    pub fn empty_ai_folders(&self) -> &'static str {
+        self.pick(
+            "Building AI virtual folders from your local files...",
+            "로컬 파일을 분석해 AI 가상 폴더를 구성하는 중입니다...",
+        )
+    }
+    pub fn evolution_log(&self) -> &'static str { self.pick("Evolution Log", "진화 이력") }
+    pub fn rename(&self) -> &'static str { self.pick("Rename", "이름 변경") }
+    pub fn audit_heading(&self) -> &'static str { self.pick("Disk vs Smart Finder File Count Audit", "실제 디스크 vs Smart Finder 파일 수 대조") }
+    pub fn max_files_label(&self) -> &'static str { self.pick("Max Indexed Files:", "최대 인덱싱 파일 수:") }
+    pub fn auto_threshold_label(&self) -> &'static str { self.pick("Auto-Classify Threshold:", "자동 분류 기준 점수:") }
+    pub fn granularity_label(&self) -> &'static str { self.pick("Cluster Granularity:", "군집 세분화:") }
+    pub fn evo_interval_label(&self) -> &'static str { self.pick("Auto-Evolution Interval:", "자동 진화 주기:") }
+    pub fn group_git_label(&self) -> &'static str { self.pick("Group .git repositories as single read-only Git Project folders", ".git 저장소를 단일 읽기 전용 Git 프로젝트 폴더로 묶기") }
+    pub fn language_label(&self) -> &'static str { self.pick("Display Language:", "표시 언어:") }
 }

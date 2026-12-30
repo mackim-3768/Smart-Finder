@@ -3,7 +3,7 @@ use crate::db::{utc_now_iso, ProfileDatabase};
 use crate::evolution::run_evolution_pass;
 use crate::models::{AutoSyncStatus, EvolutionRunResult, VirtualTreeSnapshot};
 use crate::safety::check_dir_exclusion;
-use crate::scanner::scan_directory;
+use crate::scanner::scan_directory_with_progress;
 use crate::virtual_tree::build_virtual_tree;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -77,6 +77,58 @@ impl BackgroundCoordinator {
 
             db.prune_hidden_files();
             let target_dirs = resolve_watch_dirs(&settings);
+            let existing_tree_empty = db
+                .load_virtual_tree()
+                .map(|t| t.total_files == 0)
+                .unwrap_or(true);
+
+            // Phase 1: Fast First-Paint (if virtual tree is empty, index top 120 items per root first so AI Folders appear within seconds!)
+            if existing_tree_empty && !target_dirs.is_empty() {
+                let mut quick_acc = 0usize;
+                for dir in &target_dirs {
+                    if check_dir_exclusion(dir, &settings.safety, false).is_some() {
+                        continue;
+                    }
+                    {
+                        let mut st = status.lock().unwrap();
+                        st.current_dir = dir
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                    }
+                    let base = quick_acc;
+                    let status_cb = Arc::clone(&status);
+                    let cb = move |n: usize| {
+                        let mut st = status_cb.lock().unwrap();
+                        st.indexed_files = base + n;
+                    };
+                    let (recs, _) = scan_directory_with_progress(
+                        dir,
+                        &settings,
+                        &db,
+                        true,
+                        120,
+                        settings.group_git_projects,
+                        Some(&cb),
+                    );
+                    quick_acc += recs.len();
+                    status.lock().unwrap().indexed_files = quick_acc;
+                }
+                if quick_acc > 0 {
+                    status.lock().unwrap().phase = "building_tree".into();
+                    let quick_snap =
+                        build_virtual_tree(&settings, &db, None, &mode, Some(settings.max_indexed_files));
+                    *latest_tree.lock().unwrap() = Some(quick_snap.clone());
+                    {
+                        let mut st = status.lock().unwrap();
+                        st.phase = "scanning".into();
+                        st.indexed_files = quick_snap.total_files;
+                        st.total_virtual_folders = quick_snap.total_folders;
+                    }
+                }
+            }
+
+            // Phase 2: Full BFS scan up to max_indexed_files with live progress
             let per_dir_cap = (settings.max_indexed_files / target_dirs.len().max(1)).max(500);
             let mut indexed_acc = 0usize;
 
@@ -91,13 +143,20 @@ impl BackgroundCoordinator {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
                 }
-                let (recs, _) = scan_directory(
+                let base = indexed_acc;
+                let status_cb = Arc::clone(&status);
+                let cb = move |n: usize| {
+                    let mut st = status_cb.lock().unwrap();
+                    st.indexed_files = base + n;
+                };
+                let (recs, _) = scan_directory_with_progress(
                     dir,
                     &settings,
                     &db,
                     true,
                     per_dir_cap,
                     settings.group_git_projects,
+                    Some(&cb),
                 );
                 indexed_acc += recs.len();
                 {

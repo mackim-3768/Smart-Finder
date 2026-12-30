@@ -200,8 +200,13 @@ fn extract_zip_based(path: &Path, ext: &str) -> Option<(String, String, String)>
 }
 
 fn extract_pdf(path: &Path) -> Option<String> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > 15 * 1024 * 1024 {
+            return None;
+        }
+    }
     let doc = lopdf::Document::load(path).ok()?;
-    let pages: Vec<u32> = doc.get_pages().keys().copied().take(25).collect();
+    let pages: Vec<u32> = doc.get_pages().keys().copied().take(20).collect();
     if pages.is_empty() {
         return None;
     }
@@ -215,6 +220,11 @@ fn extract_pdf(path: &Path) -> Option<String> {
 }
 
 fn compute_image_dhash(path: &Path) -> Option<(String, u32, u32)> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > 25 * 1024 * 1024 {
+            return None;
+        }
+    }
     let img = image::open(path).ok()?;
     let w = img.width();
     let h = img.height();
