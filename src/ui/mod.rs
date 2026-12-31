@@ -18,8 +18,8 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use icons::{
-    draw_macos_file, draw_macos_folder, draw_sidebar_icon, draw_toolbar_icon, extension_badge,
-    SidebarIconKind, ToolbarIconKind,
+    draw_macos_file, draw_macos_folder, draw_sidebar_icon, draw_toolbar_icon, SidebarIconKind,
+    ToolbarIconKind,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,13 +27,15 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-// Apple HIG macOS Sequoia Finder Light Palette
-const COL_SIDEBAR_BG: Color32 = Color32::from_rgb(0xF3, 0xF3, 0xF6);
+// Apple HIG macOS Tahoe (Liquid Glass) Finder Light Palette
+const COL_SIDEBAR_CARD: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6);
 const COL_TOOLBAR_BG: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFC);
 const COL_CANVAS_BG: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
-const COL_HAIRLINE: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE9);
+const COL_HAIRLINE: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xED);
+const COL_COL_DIVIDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF4);
 const COL_ACCENT: Color32 = Color32::from_rgb(0x00, 0x7A, 0xFF);
 const COL_SELECTION: Color32 = Color32::from_rgb(0x00, 0x63, 0xE1);
+const COL_SIDEBAR_ICON: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2E);
 const COL_TEXT_PRIMARY: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1F);
 const COL_TEXT_SECONDARY: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x73);
 const COL_TEXT_MUTED: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x93);
@@ -374,33 +376,14 @@ impl SmartFinderApp {
                 .unwrap_or_else(|| self.current_path.clone())
         }
     }
-
-    fn current_breadcrumb(&self, t: &Text) -> String {
-        if let Some(vf) = self.current_path.strip_prefix("__VIRTUAL__:") {
-            if vf.is_empty() {
-                t.all_ai_folders().to_string()
-            } else {
-                format!("{}  ›  {}", t.all_ai_folders(), vf.replace('/', "  ›  "))
-            }
-        } else {
-            let home = dirs::home_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !home.is_empty() && self.current_path.starts_with(&home) {
-                let rel = self.current_path[home.len()..].trim_start_matches('/');
-                if rel.is_empty() {
-                    "Home".into()
-                } else {
-                    format!("Home  ›  {}", rel.replace('/', "  ›  "))
-                }
-            } else {
-                self.current_path.replace('/', "  ›  ")
-            }
-        }
-    }
 }
 
 impl eframe::App for SmartFinderApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Pure white OpenGL clear color eliminates black seams & rounded corner artifacts
+        [1.0, 1.0, 1.0, 1.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_async_updates();
 
@@ -422,320 +405,350 @@ impl eframe::App for SmartFinderApp {
             self.rag_open = false;
         }
 
-        // ========== LEFT SIDEBAR (macOS Sequoia Finder 222px #F3F3F6) ==========
+        // ========== LEFT FLOATING LIQUID GLASS SIDEBAR (macOS Tahoe Finder) ==========
         egui::SidePanel::left("finder_sidebar")
-            .exact_width(222.0)
+            .exact_width(214.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(COL_SIDEBAR_BG)
+                    .fill(Color32::WHITE)
                     .inner_margin(egui::Margin {
-                        left: 10,
-                        right: 10,
-                        top: 12,
-                        bottom: 10,
+                        left: 6,
+                        right: 4,
+                        top: 6,
+                        bottom: 8,
                     }),
             )
             .show(ctx, |ui| {
-                // Bottom pinned Settings & Live Sync indicator
-                egui::TopBottomPanel::bottom("sidebar_footer")
-                    .frame(egui::Frame::NONE.fill(COL_SIDEBAR_BG))
-                    .show_separator_line(false)
-                    .show_inside(ui, |ui| {
-                        ui.add_space(4.0);
-                        paint_hairline_h(ui);
-                        ui.add_space(6.0);
-                        if sync_st.running {
-                            ui.horizontal(|ui| {
-                                ui.add_space(6.0);
-                                ui.add(egui::Spinner::new().size(12.0).color(COL_ACCENT));
-                                let dir_lbl = if sync_st.current_dir.is_empty() {
-                                    sync_st.phase.clone()
-                                } else {
-                                    sync_st.current_dir.clone()
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} ({})",
-                                        truncate_chars(&dir_lbl, 13),
-                                        sync_st.indexed_files
-                                    ))
-                                    .size(11.0)
-                                    .color(COL_TEXT_SECONDARY),
-                                );
-                            });
-                            ui.add_space(4.0);
-                        }
-                        if sidebar_row(
-                            ui,
-                            SidebarIconKind::Gear,
-                            t.settings_title(),
-                            None,
-                            self.screen == Screen::Settings,
-                        )
-                        .clicked()
-                        {
-                            self.draft = self.settings.clone();
-                            self.screen = Screen::Settings;
-                            if self.audit_report.is_none() {
-                                self.trigger_audit_async();
-                            }
-                        }
+                // Floating rounded glass sidebar card (wraps cleanly around macOS traffic lights)
+                let card_frame = egui::Frame::NONE
+                    .fill(COL_SIDEBAR_CARD)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)))
+                    .corner_radius(CornerRadius::same(14))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 2],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_black_alpha(14),
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: 8,
+                        top: 6,
+                        bottom: 8,
                     });
 
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // AI FOLDERS section
-                        sidebar_section_header(ui, t.ai_folders());
+                card_frame.show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
 
-                        if sidebar_row(
-                            ui,
-                            SidebarIconKind::Sparkles,
-                            t.all_ai_folders(),
-                            Some(self.virtual_tree.total_files),
-                            self.screen == Screen::Finder && self.current_path == "__VIRTUAL__:",
-                        )
-                        .clicked()
-                        {
-                            self.screen = Screen::Finder;
-                            self.load_root_path("__VIRTUAL__:", true);
-                        }
+                    // Top traffic lights safe spacer inside floating card (matches real macOS Finder)
+                    let drag_zone = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 34.0),
+                        egui::Sense::drag(),
+                    );
+                    if drag_zone.1.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
 
-                        if sidebar_row(
-                            ui,
-                            SidebarIconKind::Table,
-                            t.structure_table(),
-                            if self.virtual_tree.total_folders > 0 {
-                                Some(self.virtual_tree.total_folders)
-                            } else {
-                                None
-                            },
-                            self.screen == Screen::Blueprint,
-                        )
-                        .clicked()
-                        {
-                            self.screen = Screen::Blueprint;
-                        }
-
-                        // Top-level AI virtual folders
-                        let mut nav_target: Option<String> = None;
-                        for node in self.virtual_tree.tree_nodes.iter().take(12) {
-                            let vpath = format!("__VIRTUAL__:{}", node.full_path);
-                            let is_active =
-                                self.screen == Screen::Finder && self.current_path == vpath;
+                    // Bottom pinned Settings & Live Sync indicator inside card
+                    egui::TopBottomPanel::bottom("sidebar_footer")
+                        .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+                        .show_separator_line(false)
+                        .show_inside(ui, |ui| {
+                            if sync_st.running {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(6.0);
+                                    ui.add(egui::Spinner::new().size(11.0).color(COL_TEXT_MUTED));
+                                    let dir_lbl = if sync_st.current_dir.is_empty() {
+                                        sync_st.phase.clone()
+                                    } else {
+                                        sync_st.current_dir.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({})",
+                                            truncate_chars(&dir_lbl, 11),
+                                            sync_st.indexed_files
+                                        ))
+                                        .size(10.5)
+                                        .color(COL_TEXT_MUTED),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
                             if sidebar_row(
                                 ui,
-                                SidebarIconKind::Folder,
-                                &node.name,
-                                Some(node.file_count),
-                                is_active,
+                                SidebarIconKind::Gear,
+                                t.settings_title(),
+                                None,
+                                self.screen == Screen::Settings,
                             )
                             .clicked()
                             {
-                                nav_target = Some(vpath);
-                            }
-                        }
-                        if let Some(vp) = nav_target {
-                            self.screen = Screen::Finder;
-                            self.load_root_path(&vp, true);
-                        }
-
-                        ui.add_space(14.0);
-                        sidebar_section_header(ui, t.locations());
-
-                        let home = dirs::home_dir().unwrap_or_else(|| "/".into());
-                        let locs: Vec<(SidebarIconKind, &str, String)> = vec![
-                            (
-                                SidebarIconKind::Home,
-                                t.fav_home(),
-                                home.to_string_lossy().to_string(),
-                            ),
-                            (
-                                SidebarIconKind::Desktop,
-                                t.fav_desktop(),
-                                home.join("Desktop").to_string_lossy().to_string(),
-                            ),
-                            (
-                                SidebarIconKind::Downloads,
-                                t.fav_downloads(),
-                                home.join("Downloads").to_string_lossy().to_string(),
-                            ),
-                            (
-                                SidebarIconKind::Documents,
-                                t.fav_documents(),
-                                home.join("Documents").to_string_lossy().to_string(),
-                            ),
-                        ];
-                        for (icon_kind, lbl, loc_path) in locs {
-                            let active =
-                                self.screen == Screen::Finder && self.current_path == loc_path;
-                            if sidebar_row(ui, icon_kind, lbl, None, active).clicked() {
-                                self.screen = Screen::Finder;
-                                self.load_root_path(&loc_path, true);
-                            }
-                        }
-                    });
-            });
-
-        // ========== TOP TOOLBAR (52px macOS Sequoia Finder, Zero-Overlap) ==========
-        egui::TopBottomPanel::top("finder_toolbar")
-            .exact_height(52.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(COL_TOOLBAR_BG)
-                    .inner_margin(egui::Margin::symmetric(14, 10)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // Left group: Back / Forward + Folder Title
-                    let can_back = self.screen == Screen::Finder && self.nav_idx > 0;
-                    if toolbar_icon_btn(ui, ToolbarIconKind::ChevronLeft, can_back, "Back")
-                        .clicked()
-                    {
-                        self.navigate_back();
-                    }
-                    let can_fwd =
-                        self.screen == Screen::Finder && self.nav_idx + 1 < self.nav_history.len();
-                    if toolbar_icon_btn(ui, ToolbarIconKind::ChevronRight, can_fwd, "Forward")
-                        .clicked()
-                    {
-                        self.navigate_forward();
-                    }
-
-                    ui.add_space(6.0);
-                    let title = truncate_chars(&self.current_title(&t), 28);
-                    ui.label(
-                        RichText::new(title)
-                            .size(15.0)
-                            .strong()
-                            .color(COL_TEXT_PRIMARY),
-                    );
-
-                    // Right group (right-to-left prevents any overlap with title)
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // 1) macOS Pill RAG Search Trigger (opens ⌘K popover)
-                        if rag_search_pill(ui, &self.rag_query_text, t.rag_placeholder()).clicked()
-                        {
-                            self.rag_open = true;
-                            self.rag_focus_requested = true;
-                        }
-
-                        ui.add_space(8.0);
-
-                        // 2) More (•••) popover button
-                        let more_id = ui.make_persistent_id("toolbar_more_menu");
-                        let more_resp =
-                            toolbar_icon_btn(ui, ToolbarIconKind::MoreDots, true, "Actions");
-                        if more_resp.clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(more_id));
-                        }
-                        egui::popup_below_widget(
-                            ui,
-                            more_id,
-                            &more_resp,
-                            egui::PopupCloseBehavior::CloseOnClick,
-                            |ui| {
-                                ui.set_min_width(210.0);
-                                if ui.button(t.more_rescan()).clicked() {
-                                    self.coordinator.trigger_sync(
-                                        self.profile.clone(),
-                                        "hybrid".into(),
-                                        Vec::new(),
-                                    );
-                                    self.show_toast("Background AI sync started");
-                                }
-                                if ui.button(t.more_evolve()).clicked() {
-                                    self.coordinator.trigger_evolution_only(self.profile.clone());
-                                    self.show_toast("AI structure evolution started");
-                                }
-                                if ui.button(t.more_add_watch()).clicked() {
-                                    if let Some(picked) = rfd::FileDialog::new().pick_folder() {
-                                        self.coordinator.trigger_sync(
-                                            self.profile.clone(),
-                                            "hybrid".into(),
-                                            vec![picked.clone()],
-                                        );
-                                        self.show_toast(format!(
-                                            "Added & syncing: {}",
-                                            picked.display()
-                                        ));
-                                    }
-                                }
-                                ui.separator();
-                                if ui.button(t.more_settings()).clicked() {
-                                    self.draft = self.settings.clone();
-                                    self.screen = Screen::Settings;
+                                self.draft = self.settings.clone();
+                                self.screen = Screen::Settings;
+                                if self.audit_report.is_none() {
                                     self.trigger_audit_async();
                                 }
-                                if ui
-                                    .checkbox(&mut self.show_hidden, t.more_show_hidden())
-                                    .changed()
-                                {
-                                    let cur = self.current_path.clone();
-                                    self.load_root_path(&cur, false);
-                                }
-                            },
-                        );
+                            }
+                        });
 
-                        // 3) macOS Segmented View Mode Control (Icons | List | Columns)
-                        if self.screen == Screen::Finder {
-                            ui.add_space(6.0);
-                            view_mode_segmented_control(ui, &mut self.view_mode, &t);
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            // 1) AI Folders section (monochrome dark charcoal line icons)
+                            sidebar_section_header(ui, t.ai_folders());
+
+                            if sidebar_row(
+                                ui,
+                                SidebarIconKind::Sparkles,
+                                t.all_ai_folders(),
+                                Some(self.virtual_tree.total_files),
+                                self.screen == Screen::Finder && self.current_path == "__VIRTUAL__:",
+                            )
+                            .clicked()
+                            {
+                                self.screen = Screen::Finder;
+                                self.load_root_path("__VIRTUAL__:", true);
+                            }
+
+                            if sidebar_row(
+                                ui,
+                                SidebarIconKind::Table,
+                                t.structure_table(),
+                                None,
+                                self.screen == Screen::Blueprint,
+                            )
+                            .clicked()
+                            {
+                                self.screen = Screen::Blueprint;
+                            }
+
+                            // 2) Locations section (matches real Finder 위치/즐겨찾기)
+                            ui.add_space(10.0);
+                            sidebar_section_header(ui, t.locations());
+
+                            let home = dirs::home_dir().unwrap_or_else(|| "/".into());
+                            let locs: Vec<(SidebarIconKind, &str, String)> = vec![
+                                (
+                                    SidebarIconKind::Home,
+                                    t.fav_home(),
+                                    home.to_string_lossy().to_string(),
+                                ),
+                                (
+                                    SidebarIconKind::Desktop,
+                                    t.fav_desktop(),
+                                    home.join("Desktop").to_string_lossy().to_string(),
+                                ),
+                                (
+                                    SidebarIconKind::Downloads,
+                                    t.fav_downloads(),
+                                    home.join("Downloads").to_string_lossy().to_string(),
+                                ),
+                                (
+                                    SidebarIconKind::Documents,
+                                    t.fav_documents(),
+                                    home.join("Documents").to_string_lossy().to_string(),
+                                ),
+                            ];
+                            for (icon_kind, lbl, loc_path) in locs {
+                                let active =
+                                    self.screen == Screen::Finder && self.current_path == loc_path;
+                                if sidebar_row(ui, icon_kind, lbl, None, active).clicked() {
+                                    self.screen = Screen::Finder;
+                                    self.load_root_path(&loc_path, true);
+                                }
+                            }
+
+                            // 3) AI Project Tags section (colored circular dots like macOS Finder Tags!)
+                            if !self.virtual_tree.tree_nodes.is_empty() {
+                                ui.add_space(10.0);
+                                sidebar_section_header(
+                                    ui,
+                                    if self.settings.language == AppLanguage::Ko {
+                                        "AI 프로젝트"
+                                    } else {
+                                        "AI Projects"
+                                    },
+                                );
+                                let mut nav_target: Option<String> = None;
+                                for (idx, node) in
+                                    self.virtual_tree.tree_nodes.iter().take(10).enumerate()
+                                {
+                                    let vpath = format!("__VIRTUAL__:{}", node.full_path);
+                                    let is_active =
+                                        self.screen == Screen::Finder && self.current_path == vpath;
+                                    let dot_color = tag_dot_color(&node.name, idx);
+                                    if sidebar_tag_row(
+                                        ui,
+                                        dot_color,
+                                        &node.name,
+                                        Some(node.file_count),
+                                        is_active,
+                                    )
+                                    .clicked()
+                                    {
+                                        nav_target = Some(vpath);
+                                    }
+                                }
+                                if let Some(vp) = nav_target {
+                                    self.screen = Screen::Finder;
+                                    self.load_root_path(&vp, true);
+                                }
+                            }
+                        });
                 });
             });
 
-        // ========== BOTTOM PATH & STATUS BAR (26px macOS Finder) ==========
-        if self.screen == Screen::Finder {
-            egui::TopBottomPanel::bottom("finder_statusbar")
-                .exact_height(26.0)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(COL_TOOLBAR_BG)
-                        .inner_margin(egui::Margin::symmetric(14, 4)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.label(
-                            RichText::new(truncate_chars(&self.current_breadcrumb(&t), 72))
-                                .size(11.0)
-                                .color(COL_TEXT_SECONDARY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let item_cnt = self
-                                .columns
-                                .first()
-                                .map(|c| c.entries.len())
-                                .unwrap_or(0);
-                            let status_txt = if sync_st.running {
-                                format!(
-                                    "{} items  ·  Syncing {} ({})",
-                                    item_cnt, sync_st.current_dir, sync_st.indexed_files
-                                )
-                            } else {
-                                format!(
-                                    "{} items  ·  {} AI indexed",
-                                    item_cnt, self.virtual_tree.total_files
-                                )
-                            };
-                            ui.label(RichText::new(status_txt).size(11.0).color(COL_TEXT_MUTED));
-                        });
-                    });
-                });
-        }
-
-        // ========== MAIN CONTENT AREA ==========
+        // ========== MAIN AREA (Borderless Pure White Toolbar + Content in 1 Unified Panel — Zero Seam!) ==========
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(match self.screen {
                 Screen::Finder => Color32::WHITE,
                 Screen::Blueprint | Screen::Settings => COL_CANVAS_BG,
             }))
-            .show(ctx, |ui| match self.screen {
-                Screen::Finder => self.render_finder_screen(ctx, ui, &t),
-                Screen::Blueprint => self.render_blueprint_screen(ui, &t),
-                Screen::Settings => self.render_settings_screen(ui, &t),
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                // Seamless 56px borderless toolbar header at the top of CentralPanel
+                egui::Frame::NONE
+                    .fill(Color32::WHITE)
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 16,
+                        top: 12,
+                        bottom: 10,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_height(34.0);
+                        let tb_rect = ui.max_rect();
+                        let bg_drag =
+                            ui.interact(tb_rect, ui.id().with("tb_drag"), egui::Sense::drag());
+                        if bg_drag.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+
+                        ui.horizontal_centered(|ui| {
+                            // Left group: Floating [ ‹  › ] pill capsule + Bold Title
+                            let can_back = self.screen == Screen::Finder && self.nav_idx > 0;
+                            let can_fwd = self.screen == Screen::Finder
+                                && self.nav_idx + 1 < self.nav_history.len();
+                            let (go_back, go_fwd) = nav_pill_capsule(ui, can_back, can_fwd);
+                            if go_back {
+                                self.navigate_back();
+                            }
+                            if go_fwd {
+                                self.navigate_forward();
+                            }
+
+                            ui.add_space(10.0);
+                            let title = truncate_chars(&self.current_title(&t), 28);
+                            ui.label(
+                                RichText::new(title)
+                                    .size(15.5)
+                                    .strong()
+                                    .color(COL_TEXT_PRIMARY),
+                            );
+
+                            // Right group: Floating Liquid Glass pills matching macOS Tahoe Finder
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    // 1) Circular [ 🔍 ] RAG Search floating button (or compact query pill)
+                                    if rag_search_circle_or_pill(
+                                        ui,
+                                        &self.rag_query_text,
+                                        t.rag_placeholder(),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.rag_open = true;
+                                        self.rag_focus_requested = true;
+                                    }
+
+                                    ui.add_space(8.0);
+
+                                    // 2) Circular [ ⋯ ] Actions floating button
+                                    let more_id = ui.make_persistent_id("toolbar_more_menu");
+                                    let more_resp = floating_circle_icon_btn(
+                                        ui,
+                                        ToolbarIconKind::MoreDots,
+                                        "Actions",
+                                    );
+                                    if more_resp.clicked() {
+                                        ui.memory_mut(|m| m.toggle_popup(more_id));
+                                    }
+                                    egui::popup_below_widget(
+                                        ui,
+                                        more_id,
+                                        &more_resp,
+                                        egui::PopupCloseBehavior::CloseOnClick,
+                                        |ui| {
+                                            ui.set_min_width(210.0);
+                                            if ui.button(t.more_rescan()).clicked() {
+                                                self.coordinator.trigger_sync(
+                                                    self.profile.clone(),
+                                                    "hybrid".into(),
+                                                    Vec::new(),
+                                                );
+                                                self.show_toast("Background AI sync started");
+                                            }
+                                            if ui.button(t.more_evolve()).clicked() {
+                                                self.coordinator
+                                                    .trigger_evolution_only(self.profile.clone());
+                                                self.show_toast("AI structure evolution started");
+                                            }
+                                            if ui.button(t.more_add_watch()).clicked() {
+                                                if let Some(picked) =
+                                                    rfd::FileDialog::new().pick_folder()
+                                                {
+                                                    self.coordinator.trigger_sync(
+                                                        self.profile.clone(),
+                                                        "hybrid".into(),
+                                                        vec![picked.clone()],
+                                                    );
+                                                    self.show_toast(format!(
+                                                        "Added & syncing: {}",
+                                                        picked.display()
+                                                    ));
+                                                }
+                                            }
+                                            ui.separator();
+                                            if ui.button(t.more_settings()).clicked() {
+                                                self.draft = self.settings.clone();
+                                                self.screen = Screen::Settings;
+                                                self.trigger_audit_async();
+                                            }
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.show_hidden,
+                                                    t.more_show_hidden(),
+                                                )
+                                                .changed()
+                                            {
+                                                let cur = self.current_path.clone();
+                                                self.load_root_path(&cur, false);
+                                            }
+                                        },
+                                    );
+
+                                    // 3) Floating Pill View Mode Control [ Icons | List | Columns ]
+                                    if self.screen == Screen::Finder {
+                                        ui.add_space(8.0);
+                                        view_mode_segmented_control(ui, &mut self.view_mode, &t);
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                // Main screen body seamlessly right below the borderless toolbar
+                match self.screen {
+                    Screen::Finder => self.render_finder_screen(ctx, ui, &t),
+                    Screen::Blueprint => self.render_blueprint_screen(ui, &t),
+                    Screen::Settings => self.render_settings_screen(ui, &t),
+                }
             });
 
         // ========== RAG SEARCH FLOATING POPOVER (⌘K) ==========
@@ -842,30 +855,47 @@ impl SmartFinderApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal_top(|ui| {
-                    for col_idx in 0..self.columns.len() {
+                    let total_cols = self.columns.len();
+                    for col_idx in 0..total_cols {
+                        let is_last_col = col_idx + 1 == total_cols;
                         ui.allocate_ui_with_layout(
-                            Vec2::new(236.0, avail_h),
+                            Vec2::new(232.0, avail_h),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
                                 let col_rect = ui.max_rect();
-                                // Subtle 1px right divider line
+                                // Subtle 1px macOS Finder vertical divider + tiny bottom resize grip (||)
                                 ui.painter().line_segment(
                                     [col_rect.right_top(), col_rect.right_bottom()],
-                                    Stroke::new(1.0_f32, COL_HAIRLINE),
+                                    Stroke::new(1.0_f32, COL_COL_DIVIDER),
+                                );
+                                let gx = col_rect.right() - 1.0;
+                                let gy = col_rect.bottom() - 12.0;
+                                ui.painter().line_segment(
+                                    [Pos2::new(gx - 2.0, gy), Pos2::new(gx - 2.0, gy + 7.0)],
+                                    Stroke::new(1.0_f32, Color32::from_rgb(0xC8, 0xC8, 0xCE)),
+                                );
+                                ui.painter().line_segment(
+                                    [Pos2::new(gx + 0.5, gy), Pos2::new(gx + 0.5, gy + 7.0)],
+                                    Stroke::new(1.0_f32, Color32::from_rgb(0xC8, 0xC8, 0xCE)),
                                 );
                                 egui::Frame::NONE
-                                    .inner_margin(egui::Margin::symmetric(6, 6))
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
                                     .show(ui, |ui| {
                                         egui::ScrollArea::vertical()
                                             .id_salt(format!("miller_col_{col_idx}"))
                                             .auto_shrink([false, false])
                                             .show(ui, |ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
                                                 let col = &self.columns[col_idx];
                                                 for entry in &col.entries {
                                                     let is_sel = col.selected_path.as_deref()
                                                         == Some(&entry.path);
-                                                    let resp =
-                                                        finder_column_row(ui, entry, is_sel);
+                                                    let resp = finder_column_row(
+                                                        ui,
+                                                        entry,
+                                                        is_sel,
+                                                        is_last_col,
+                                                    );
                                                     if resp.clicked() {
                                                         click_action =
                                                             Some((col_idx, entry.clone()));
@@ -2407,6 +2437,34 @@ fn sidebar_section_header(ui: &mut egui::Ui, label: &str) {
     ui.add_space(3.0);
 }
 
+fn tag_dot_color(name: &str, idx: usize) -> Color32 {
+    let low = name.to_lowercase();
+    if low.contains("review") || low.contains("99.") {
+        Color32::from_rgb(0xFF, 0x3B, 0x30) // Red
+    } else if low.contains("development") || low.contains("04.") {
+        Color32::from_rgb(0xFF, 0x95, 0x00) // Orange
+    } else if low.contains("cluster") || low.contains("05.") {
+        Color32::from_rgb(0xFF, 0xCC, 0x00) // Yellow
+    } else if low.contains("personal") || low.contains("03.") {
+        Color32::from_rgb(0x34, 0xC7, 0x59) // Green
+    } else if low.contains("thundersoft") || low.contains("01.") {
+        Color32::from_rgb(0x00, 0x7A, 0xFF) // Blue
+    } else if low.contains("yonlab") || low.contains("02.") {
+        Color32::from_rgb(0xAF, 0x52, 0xDE) // Purple
+    } else {
+        const PALETTE: [Color32; 7] = [
+            Color32::from_rgb(0x00, 0x7A, 0xFF),
+            Color32::from_rgb(0xAF, 0x52, 0xDE),
+            Color32::from_rgb(0x34, 0xC7, 0x59),
+            Color32::from_rgb(0xFF, 0x95, 0x00),
+            Color32::from_rgb(0xFF, 0xCC, 0x00),
+            Color32::from_rgb(0xFF, 0x3B, 0x30),
+            Color32::from_rgb(0x8E, 0x8E, 0x93),
+        ];
+        PALETTE[idx % PALETTE.len()]
+    }
+}
+
 fn sidebar_row(
     ui: &mut egui::Ui,
     icon: SidebarIconKind,
@@ -2414,20 +2472,20 @@ fn sidebar_row(
     count: Option<usize>,
     active: bool,
 ) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 27.0);
+    let desired = Vec2::new(ui.available_width(), 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
 
     if active {
         painter.rect_filled(
             rect,
-            CornerRadius::same(7),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 20),
+            CornerRadius::same(10),
+            Color32::from_rgb(0xE6, 0xE6, 0xEB),
         );
     } else if resp.hovered() {
         painter.rect_filled(
             rect,
-            CornerRadius::same(7),
+            CornerRadius::same(10),
             Color32::from_rgba_unmultiplied(0, 0, 0, 9),
         );
     }
@@ -2436,10 +2494,10 @@ fn sidebar_row(
         &painter,
         Pos2::new(rect.left() + 15.0, rect.center().y),
         icon,
-        COL_ACCENT,
+        COL_SIDEBAR_ICON,
     );
 
-    let max_chars = if count.is_some() { 18 } else { 22 };
+    let max_chars = if count.is_some() { 14 } else { 18 };
     painter.text(
         Pos2::new(rect.left() + 30.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -2453,52 +2511,180 @@ fn sidebar_row(
             Pos2::new(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             c.to_string(),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(10.5),
             COL_TEXT_MUTED,
         );
     }
     resp
 }
 
-fn toolbar_icon_btn(
+fn sidebar_tag_row(
     ui: &mut egui::Ui,
-    icon: ToolbarIconKind,
-    enabled: bool,
-    tooltip: &str,
+    dot_color: Color32,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(28.0, 28.0),
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(
+    let desired = Vec2::new(ui.available_width(), 27.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let painter = ui.painter().with_clip_rect(rect);
+
+    if active {
+        painter.rect_filled(
             rect,
-            CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 14),
+            CornerRadius::same(10),
+            Color32::from_rgb(0xE6, 0xE6, 0xEB),
+        );
+    } else if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(10),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 9),
         );
     }
-    let col = if enabled {
-        COL_TEXT_SECONDARY
+
+    // Authentic macOS Finder colored circular tag dot
+    painter.circle_filled(Pos2::new(rect.left() + 15.0, rect.center().y), 5.0, dot_color);
+
+    let max_chars = if count.is_some() { 17 } else { 20 };
+    painter.text(
+        Pos2::new(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        truncate_chars(label, max_chars),
+        egui::FontId::proportional(12.5),
+        COL_TEXT_PRIMARY,
+    );
+
+    if let Some(c) = count {
+        painter.text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            c.to_string(),
+            egui::FontId::proportional(10.5),
+            COL_TEXT_MUTED,
+        );
+    }
+    resp
+}
+
+fn glass_pill_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(0xFB, 0xFB, 0xFD))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)))
+        .corner_radius(CornerRadius::same(16))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: Color32::from_black_alpha(12),
+        })
+}
+
+fn nav_pill_capsule(ui: &mut egui::Ui, can_back: bool, can_fwd: bool) -> (bool, bool) {
+    let mut go_back = false;
+    let mut go_fwd = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(66.0, 32.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            glass_pill_frame()
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let (r1, resp1) = ui.allocate_exact_size(
+                            Vec2::new(28.0, 26.0),
+                            if can_back {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if can_back && resp1.hovered() {
+                            ui.painter().rect_filled(
+                                r1,
+                                CornerRadius::same(12),
+                                Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                            );
+                        }
+                        draw_toolbar_icon(
+                            ui.painter(),
+                            r1.center(),
+                            ToolbarIconKind::ChevronLeft,
+                            if can_back {
+                                COL_TEXT_PRIMARY
+                            } else {
+                                Color32::from_rgb(0xC7, 0xC7, 0xCC)
+                            },
+                        );
+                        if resp1.on_hover_text("Back").clicked() {
+                            go_back = true;
+                        }
+
+                        let (r2, resp2) = ui.allocate_exact_size(
+                            Vec2::new(28.0, 26.0),
+                            if can_fwd {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if can_fwd && resp2.hovered() {
+                            ui.painter().rect_filled(
+                                r2,
+                                CornerRadius::same(12),
+                                Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                            );
+                        }
+                        draw_toolbar_icon(
+                            ui.painter(),
+                            r2.center(),
+                            ToolbarIconKind::ChevronRight,
+                            if can_fwd {
+                                COL_TEXT_PRIMARY
+                            } else {
+                                Color32::from_rgb(0xC7, 0xC7, 0xCC)
+                            },
+                        );
+                        if resp2.on_hover_text("Forward").clicked() {
+                            go_fwd = true;
+                        }
+                    });
+                });
+        },
+    );
+    (go_back, go_fwd)
+}
+
+fn floating_circle_icon_btn(
+    ui: &mut egui::Ui,
+    icon: ToolbarIconKind,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 32.0), egui::Sense::click());
+    let bg = if resp.hovered() {
+        Color32::from_rgb(0xF2, 0xF2, 0xF7)
     } else {
-        Color32::from_rgb(0xC7, 0xC7, 0xCC)
+        Color32::from_rgb(0xFB, 0xFB, 0xFD)
     };
-    draw_toolbar_icon(ui.painter(), rect.center(), icon, col);
+    ui.painter().rect_filled(rect, CornerRadius::same(16), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(16),
+        Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)),
+        egui::StrokeKind::Inside,
+    );
+    draw_toolbar_icon(ui.painter(), rect.center(), icon, COL_SIDEBAR_ICON);
     resp.on_hover_text(tooltip)
 }
 
 fn view_mode_segmented_control(ui: &mut egui::Ui, mode: &mut ViewMode, t: &Text) {
     ui.allocate_ui_with_layout(
-        Vec2::new(98.0, 28.0),
+        Vec2::new(102.0, 32.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            egui::Frame::NONE
-                .fill(Color32::from_rgb(0xEC, 0xEC, 0xF1))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(egui::Margin::same(2))
+            glass_pill_frame()
+                .inner_margin(egui::Margin::symmetric(4, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -2517,22 +2703,13 @@ fn view_mode_segmented_control(ui: &mut egui::Ui, mode: &mut ViewMode, t: &Text)
                             if active {
                                 ui.painter().rect_filled(
                                     rect,
-                                    CornerRadius::same(5),
-                                    Color32::WHITE,
-                                );
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    CornerRadius::same(5),
-                                    Stroke::new(
-                                        0.75_f32,
-                                        Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-                                    ),
-                                    egui::StrokeKind::Inside,
+                                    CornerRadius::same(12),
+                                    Color32::from_rgb(0xE8, 0xE8, 0xEE),
                                 );
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     rect,
-                                    CornerRadius::same(5),
+                                    CornerRadius::same(12),
                                     Color32::from_rgba_unmultiplied(0, 0, 0, 10),
                                 );
                             }
@@ -2552,104 +2729,99 @@ fn view_mode_segmented_control(ui: &mut egui::Ui, mode: &mut ViewMode, t: &Text)
     );
 }
 
-fn rag_search_pill(ui: &mut egui::Ui, current_query: &str, placeholder: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(204.0, 28.0), egui::Sense::click());
-    let painter = ui.painter().with_clip_rect(rect);
-    let bg = if resp.hovered() {
-        Color32::from_rgb(0xE8, 0xE8, 0xEE)
+fn rag_search_circle_or_pill(
+    ui: &mut egui::Ui,
+    current_query: &str,
+    placeholder: &str,
+) -> egui::Response {
+    if current_query.trim().is_empty() {
+        // Authentic macOS Tahoe Finder circular floating search icon button (⌘K opens RAG popover)
+        floating_circle_icon_btn(ui, ToolbarIconKind::Search, placeholder)
     } else {
-        Color32::from_rgb(0xEF, 0xEF, 0xF4)
-    };
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(0.8_f32, COL_HAIRLINE),
-        egui::StrokeKind::Inside,
-    );
-    draw_toolbar_icon(
-        &painter,
-        Pos2::new(rect.left() + 14.0, rect.center().y),
-        ToolbarIconKind::Search,
-        COL_TEXT_MUTED,
-    );
-    let clean_ph = placeholder
-        .replace(" (⌘K)", "")
-        .replace("(⌘K)", "")
-        .trim()
-        .to_string();
-    let txt = if current_query.trim().is_empty() {
-        truncate_chars(&clean_ph, 17)
-    } else {
-        truncate_chars(current_query, 17)
-    };
-    painter.text(
-        Pos2::new(rect.left() + 26.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        txt,
-        egui::FontId::proportional(12.0),
-        if current_query.trim().is_empty() {
-            COL_TEXT_MUTED
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(160.0, 32.0), egui::Sense::click());
+        let painter = ui.painter().with_clip_rect(rect);
+        let bg = if resp.hovered() {
+            Color32::from_rgb(0xF2, 0xF2, 0xF7)
         } else {
-            COL_TEXT_PRIMARY
-        },
-    );
-    // ⌘K keycap badge on right
-    let kcap = Rect::from_min_max(
-        Pos2::new(rect.right() - 34.0, rect.top() + 5.0),
-        Pos2::new(rect.right() - 6.0, rect.bottom() - 5.0),
-    );
-    painter.rect_filled(kcap, CornerRadius::same(4), Color32::WHITE);
-    painter.rect_stroke(
-        kcap,
-        CornerRadius::same(4),
-        Stroke::new(0.6_f32, COL_HAIRLINE),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        kcap.center(),
-        egui::Align2::CENTER_CENTER,
-        "⌘K",
-        egui::FontId::proportional(10.0),
-        COL_TEXT_MUTED,
-    );
-    resp
+            Color32::from_rgb(0xFB, 0xFB, 0xFD)
+        };
+        painter.rect_filled(rect, CornerRadius::same(16), bg);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(16),
+            Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)),
+            egui::StrokeKind::Inside,
+        );
+        draw_toolbar_icon(
+            &painter,
+            Pos2::new(rect.left() + 16.0, rect.center().y),
+            ToolbarIconKind::Search,
+            COL_SIDEBAR_ICON,
+        );
+        painter.text(
+            Pos2::new(rect.left() + 28.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            truncate_chars(current_query, 14),
+            egui::FontId::proportional(12.0),
+            COL_TEXT_PRIMARY,
+        );
+        resp.on_hover_text(placeholder)
+    }
 }
 
-fn finder_column_row(ui: &mut egui::Ui, entry: &FsEntry, selected: bool) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 26.0);
+fn finder_column_row(
+    ui: &mut egui::Ui,
+    entry: &FsEntry,
+    selected: bool,
+    focused_column: bool,
+) -> egui::Response {
+    let desired = Vec2::new(ui.available_width(), 24.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
 
-    if selected {
+    let active_blue = selected && focused_column;
+    if active_blue {
         painter.rect_filled(rect, CornerRadius::same(6), COL_SELECTION);
+    } else if selected {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(6),
+            Color32::from_rgb(0xEB, 0xEB, 0xF0),
+        );
     } else if resp.hovered() {
         painter.rect_filled(
             rect,
             CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 10),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 8),
         );
     }
 
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 14.0, rect.center().y),
-        Vec2::new(16.0, 14.0),
-    );
+    let icon_rect = if entry.is_dir {
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Vec2::new(16.0, 13.0),
+        )
+    } else {
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Vec2::new(13.0, 15.0),
+        )
+    };
     if entry.is_dir {
         draw_macos_folder(&painter, icon_rect, entry.is_git_project, entry.is_virtual_dir);
     } else {
         draw_macos_file(&painter, icon_rect, &entry.extension);
     }
 
-    let text_col = if selected {
+    let text_col = if active_blue {
         Color32::WHITE
     } else {
         COL_TEXT_PRIMARY
     };
     painter.text(
-        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Pos2::new(rect.left() + 27.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        truncate_chars(&entry.name, 22),
+        middle_ellipsis(&entry.name, 22),
         egui::FontId::proportional(12.5),
         text_col,
     );
@@ -2657,34 +2829,31 @@ fn finder_column_row(ui: &mut egui::Ui, entry: &FsEntry, selected: bool) -> egui
     if entry.is_dir {
         draw_toolbar_icon(
             &painter,
-            Pos2::new(rect.right() - 10.0, rect.center().y),
-            ToolbarIconKind::ChevronRight,
-            if selected {
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            ToolbarIconKind::SmallChevronRight,
+            if active_blue {
                 Color32::WHITE
             } else {
-                Color32::from_rgb(0xC0, 0xC0, 0xC8)
+                Color32::from_rgb(0xB8, 0xB8, 0xC0)
             },
-        );
-    } else if !entry.extension.is_empty() && !selected {
-        let (bcol, btxt) = extension_badge(&entry.extension);
-        let pill = Rect::from_min_max(
-            Pos2::new(rect.right() - 34.0, rect.top() + 6.0),
-            Pos2::new(rect.right() - 6.0, rect.bottom() - 6.0),
-        );
-        painter.rect_filled(
-            pill,
-            CornerRadius::same(3),
-            Color32::from_rgba_unmultiplied(bcol.r(), bcol.g(), bcol.b(), 24),
-        );
-        painter.text(
-            pill.center(),
-            egui::Align2::CENTER_CENTER,
-            btxt,
-            egui::FontId::proportional(8.5),
-            bcol,
         );
     }
     resp
+}
+
+fn middle_ellipsis(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 5 {
+        return truncate_chars(s, max_chars);
+    }
+    let keep_left = (max_chars - 1) * 55 / 100;
+    let keep_right = max_chars - 1 - keep_left;
+    let left: String = chars[..keep_left].iter().collect();
+    let right: String = chars[chars.len() - keep_right..].iter().collect();
+    format!("{left}…{right}")
 }
 
 fn inspector_kv(ui: &mut egui::Ui, key: &str, val: &str) {

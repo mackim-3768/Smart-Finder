@@ -30,7 +30,10 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Smart Finder")
         .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([880.0, 540.0]);
+        .with_min_inner_size([860.0, 520.0])
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false);
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
