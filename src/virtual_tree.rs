@@ -446,13 +446,9 @@ pub fn list_virtual_folder(snap: &VirtualTreeSnapshot, folder: &str) -> Vec<FsEn
     let mut direct_files = Vec::new();
 
     for m in &snap.mappings {
-        let src_p = Path::new(&m.source_path);
-        if !src_p.exists() {
-            continue;
-        }
         let vf = m.virtual_folder.trim_matches('/');
         if vf == clean {
-            let is_git_proj = m.mime_group == "git_project" || src_p.is_dir();
+            let is_git_proj = m.mime_group == "git_project";
             let ext = m.extension.to_lowercase();
             let is_img = !is_git_proj && matches!(ext.as_str(), ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif");
             direct_files.push(FsEntry {

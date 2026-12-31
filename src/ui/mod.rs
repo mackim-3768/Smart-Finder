@@ -1,8 +1,8 @@
-mod icons;
+mod appkit_helpers;
 
 use crate::audit::{audit_counts, list_physical_dir};
 use crate::bg_indexer::BackgroundCoordinator;
-use crate::config::{AppLanguage, CategoryRule, ClusterGranularity, HybridWeights, TidySettings};
+use crate::config::{AppLanguage, CategoryRule, ClusterGranularity, TidySettings};
 use crate::db::ProfileDatabase;
 use crate::i18n::Text;
 use crate::models::{
@@ -12,34 +12,48 @@ use crate::models::{
 use crate::rag::rag_query;
 use crate::safety::is_executable_file;
 use crate::virtual_tree::{list_virtual_folder, load_or_build_virtual_tree, rename_virtual_folder};
-use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText,
-    Stroke, Vec2,
+use appkit_helpers::{
+    format_bytes, format_finder_date, macos_entry_icon, make_icon_view, make_label,
+    make_right_label, ns_string, sf_symbol, tag_dot_image,
 };
-use egui_extras::{Column, TableBuilder};
-use icons::{
-    draw_macos_file, draw_macos_folder, draw_sidebar_icon, draw_toolbar_icon, SidebarIconKind,
-    ToolbarIconKind,
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{
+    NSApp, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSBitmapImageFileType, NSBox,
+    NSBoxType, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSControlTextEditingDelegate, NSEventModifierFlags, NSFont, NSImage, NSMenu, NSMenuItem,
+    NSMenuToolbarItem, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
+    NSPopover, NSPopoverBehavior, NSScrollView, NSSearchField, NSSearchFieldDelegate,
+    NSSearchToolbarItem, NSSegmentSwitchTracking, NSSegmentedControl, NSSlider,
+    NSSplitViewController, NSSplitViewItem, NSTabView, NSTabViewItem, NSTableCellView,
+    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
+    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSToolbar, NSToolbarDelegate,
+    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView,
+    NSViewController, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
-use std::collections::HashMap;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSData, NSDictionary, NSIndexSet, NSInteger, NSNotification,
+    NSObject, NSObjectProtocol, NSRect, NSRectEdge, NSSize, NSString, NSTimer, NSUserDefaults,
+};
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::Command;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-// Apple HIG macOS Tahoe (Liquid Glass) Finder Light Palette
-const COL_SIDEBAR_CARD: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF6);
-const COL_TOOLBAR_BG: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFC);
-const COL_CANVAS_BG: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
-const COL_HAIRLINE: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xED);
-const COL_COL_DIVIDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF4);
-const COL_ACCENT: Color32 = Color32::from_rgb(0x00, 0x7A, 0xFF);
-const COL_SELECTION: Color32 = Color32::from_rgb(0x00, 0x63, 0xE1);
-const COL_SIDEBAR_ICON: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2E);
-const COL_TEXT_PRIMARY: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1F);
-const COL_TEXT_SECONDARY: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x73);
-const COL_TEXT_MUTED: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x93);
-const COL_ROW_ALT: Color32 = Color32::from_rgb(0xF9, 0xF9, 0xFB);
+const TAG_SIDEBAR: isize = 100;
+const TAG_LIST: isize = 200;
+const TAG_COL_BASE: isize = 300;
+const TAG_BLUEPRINT: isize = 400;
+const TAG_AUDIT: isize = 500;
+const TAG_TAXONOMY: isize = 600;
+const TAG_RAG_RESULTS: isize = 700;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -55,76 +69,94 @@ enum ViewMode {
     Columns,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    Audit,
-    Tuning,
-    Taxonomy,
-    General,
+#[derive(Debug, Clone)]
+enum SidebarEntry {
+    GroupHeader(String),
+    AllAiFolders,
+    StructureTable,
+    Location {
+        label: String,
+        symbol: &'static str,
+        path: String,
+    },
+    AiProject {
+        name: String,
+        full_path: String,
+        idx: usize,
+    },
+    Settings,
 }
 
-struct ColumnPane {
-    _path: String,
+struct ColumnData {
     entries: Vec<FsEntry>,
     selected_path: Option<String>,
 }
 
-pub struct SmartFinderApp {
+struct AppState {
     profile: String,
     settings: TidySettings,
     draft: TidySettings,
     screen: Screen,
     view_mode: ViewMode,
-    settings_tab: SettingsTab,
     show_hidden: bool,
 
-    // Data snapshots
     virtual_tree: VirtualTreeSnapshot,
     evolution_runs: Vec<EvolutionRunResult>,
     coordinator: BackgroundCoordinator,
 
-    // Finder state
+    sidebar_rows: Vec<SidebarEntry>,
     current_path: String,
-    columns: Vec<ColumnPane>,
+    columns: Vec<ColumnData>,
     selected_entry: Option<FsEntry>,
     dir_error: Option<String>,
     nav_history: Vec<String>,
     nav_idx: usize,
 
-    // Thumbnails cache
-    thumb_textures: HashMap<String, Option<egui::TextureHandle>>,
-
-    // RAG Search bar
+    // Async RAG
     rag_query_text: String,
-    rag_open: bool,
-    rag_focus_requested: bool,
     rag_result: Option<RagResponse>,
     rag_loading: Arc<Mutex<bool>>,
     rag_pending: Arc<Mutex<Option<RagResponse>>>,
 
-    // Blueprint state
-    show_evo_log: bool,
-    renaming_vfolder: Option<String>,
-    rename_vfolder_input: String,
-    expanded_bp_folder: Option<String>,
-
-    // Audit state
+    // Async Audit
     audit_report: Option<CountAuditResponse>,
     audit_loading: Arc<Mutex<bool>>,
     audit_pending: Arc<Mutex<Option<CountAuditResponse>>>,
 
-    // Taxonomy editor inputs
-    new_cat_folder: String,
-    new_cat_keywords: String,
+    // Retained AppKit UI references (main thread only)
+    window: Option<Retained<NSWindow>>,
+    split_vc: Option<Retained<NSSplitViewController>>,
+    toolbar: Option<Retained<NSToolbar>>,
+    sidebar_table: Option<Retained<NSTableView>>,
+    content_container: Option<Retained<NSView>>,
+    nav_control: Option<Retained<NSSegmentedControl>>,
+    view_menu_item: Option<Retained<NSMenuToolbarItem>>,
+    search_item: Option<Retained<NSSearchToolbarItem>>,
+    rag_popover: Option<Retained<NSPopover>>,
+    rag_answer_label: Option<Retained<NSTextField>>,
+    rag_table: Option<Retained<NSTableView>>,
 
-    // Toast
-    toast: Option<(String, std::time::Instant)>,
+    // Live references to active content views
+    list_table: Option<Retained<NSTableView>>,
+    col_tables: Vec<Retained<NSTableView>>,
+    blueprint_table: Option<Retained<NSTableView>>,
+    audit_table: Option<Retained<NSTableView>>,
+    taxonomy_table: Option<Retained<NSTableView>>,
+    audit_summary_label: Option<Retained<NSTextField>>,
+    rename_input: Option<Retained<NSTextField>>,
+    new_cat_folder_input: Option<Retained<NSTextField>>,
+    new_cat_kw_input: Option<Retained<NSTextField>>,
+    ollama_url_input: Option<Retained<NSTextField>>,
+    ollama_model_input: Option<Retained<NSTextField>>,
+    max_files_val_label: Option<Retained<NSTextField>>,
+    threshold_val_label: Option<Retained<NSTextField>>,
+    evo_val_label: Option<Retained<NSTextField>>,
+    poll_timer: Option<Retained<NSTimer>>,
+    suppress_sidebar_select: bool,
 }
 
-impl SmartFinderApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_macos_fonts_and_style(&cc.egui_ctx);
-
+impl AppState {
+    fn new() -> Self {
         let profile = "work".to_string();
         let db = ProfileDatabase::new(&profile);
         let settings = db.load_settings();
@@ -133,67 +165,135 @@ impl SmartFinderApp {
         let evolution_runs = db.list_evolution_runs(15);
 
         let coordinator = BackgroundCoordinator::new();
-        if settings.auto_sync_enabled {
-            coordinator.trigger_sync(profile.clone(), "hybrid".into(), Vec::new());
-            coordinator.start_periodic_loop(profile.clone());
-        }
 
-        let initial_path = if virtual_tree.total_files > 0 {
-            "__VIRTUAL__:".to_string()
-        } else {
-            dirs::home_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/".into())
-        };
+        let initial_path = "__VIRTUAL__:".to_string();
 
-        let mut app = Self {
+        let mut st = Self {
             profile,
             settings,
             draft,
             screen: Screen::Finder,
-            view_mode: ViewMode::Columns,
-            settings_tab: SettingsTab::Audit,
+            view_mode: ViewMode::List,
             show_hidden: false,
             virtual_tree,
             evolution_runs,
             coordinator,
+            sidebar_rows: Vec::new(),
             current_path: initial_path.clone(),
             columns: Vec::new(),
             selected_entry: None,
             dir_error: None,
             nav_history: vec![initial_path.clone()],
             nav_idx: 0,
-            thumb_textures: HashMap::new(),
             rag_query_text: String::new(),
-            rag_open: false,
-            rag_focus_requested: false,
             rag_result: None,
             rag_loading: Arc::new(Mutex::new(false)),
             rag_pending: Arc::new(Mutex::new(None)),
-            show_evo_log: false,
-            renaming_vfolder: None,
-            rename_vfolder_input: String::new(),
-            expanded_bp_folder: None,
             audit_report: None,
             audit_loading: Arc::new(Mutex::new(false)),
             audit_pending: Arc::new(Mutex::new(None)),
-            new_cat_folder: String::new(),
-            new_cat_keywords: String::new(),
-            toast: None,
+            window: None,
+            split_vc: None,
+            toolbar: None,
+            sidebar_table: None,
+            content_container: None,
+            nav_control: None,
+            view_menu_item: None,
+            search_item: None,
+            rag_popover: None,
+            rag_answer_label: None,
+            rag_table: None,
+            list_table: None,
+            col_tables: Vec::new(),
+            blueprint_table: None,
+            audit_table: None,
+            taxonomy_table: None,
+            audit_summary_label: None,
+            rename_input: None,
+            new_cat_folder_input: None,
+            new_cat_kw_input: None,
+            ollama_url_input: None,
+            ollama_model_input: None,
+            max_files_val_label: None,
+            threshold_val_label: None,
+            evo_val_label: None,
+            poll_timer: None,
+            suppress_sidebar_select: false,
         };
-        app.load_root_path(&initial_path, false);
-        app
+        st.rebuild_sidebar_model();
+        st.load_root_path(&initial_path, false);
+        st
     }
 
-    fn show_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), std::time::Instant::now()));
+    fn rebuild_sidebar_model(&mut self) {
+        let t = Text::new(self.settings.language);
+        let home = dirs::home_dir().unwrap_or_else(|| "/".into());
+        let mut rows = Vec::new();
+
+        rows.push(SidebarEntry::GroupHeader(t.ai_folders().to_string()));
+        rows.push(SidebarEntry::AllAiFolders);
+        rows.push(SidebarEntry::StructureTable);
+
+        rows.push(SidebarEntry::GroupHeader(t.locations().to_string()));
+        rows.push(SidebarEntry::Location {
+            label: t.fav_home().to_string(),
+            symbol: "house",
+            path: home.to_string_lossy().to_string(),
+        });
+        rows.push(SidebarEntry::Location {
+            label: t.fav_desktop().to_string(),
+            symbol: "macwindow",
+            path: home.join("Desktop").to_string_lossy().to_string(),
+        });
+        rows.push(SidebarEntry::Location {
+            label: t.fav_downloads().to_string(),
+            symbol: "arrow.down.circle",
+            path: home.join("Downloads").to_string_lossy().to_string(),
+        });
+        rows.push(SidebarEntry::Location {
+            label: t.fav_documents().to_string(),
+            symbol: "doc",
+            path: home.join("Documents").to_string_lossy().to_string(),
+        });
+
+        if !self.virtual_tree.tree_nodes.is_empty() {
+            rows.push(SidebarEntry::GroupHeader(
+                if self.settings.language == AppLanguage::Ko {
+                    "태그 · AI 프로젝트".into()
+                } else {
+                    "Tags · AI Projects".into()
+                },
+            ));
+            for (idx, n) in self.virtual_tree.tree_nodes.iter().take(10).enumerate() {
+                rows.push(SidebarEntry::AiProject {
+                    name: n.name.clone(),
+                    full_path: n.full_path.clone(),
+                    idx,
+                });
+            }
+        }
+
+        rows.push(SidebarEntry::GroupHeader(
+            if self.settings.language == AppLanguage::Ko {
+                "환경설정".into()
+            } else {
+                "Preferences".into()
+            },
+        ));
+        rows.push(SidebarEntry::Settings);
+        self.sidebar_rows = rows;
     }
 
     fn fetch_entries(&self, path: &str) -> Result<Vec<FsEntry>, String> {
         if let Some(vf) = path.strip_prefix("__VIRTUAL__:") {
             Ok(list_virtual_folder(&self.virtual_tree, vf))
         } else {
-            list_physical_dir(Path::new(path), self.show_hidden)
+            let mut items = list_physical_dir(Path::new(path), self.show_hidden)?;
+            // In Downloads, default sort newest modified first just like macOS Finder Downloads!
+            if path.ends_with("/Downloads") {
+                items.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+            }
+            Ok(items)
         }
     }
 
@@ -203,16 +303,14 @@ impl SmartFinderApp {
         match self.fetch_entries(path) {
             Ok(entries) => {
                 self.dir_error = None;
-                self.columns = vec![ColumnPane {
-                    _path: path.to_string(),
+                self.columns = vec![ColumnData {
                     entries,
                     selected_path: None,
                 }];
             }
             Err(err) => {
                 self.dir_error = Some(err);
-                self.columns = vec![ColumnPane {
-                    _path: path.to_string(),
+                self.columns = vec![ColumnData {
                     entries: Vec::new(),
                     selected_path: None,
                 }];
@@ -229,2721 +327,2926 @@ impl SmartFinderApp {
         }
     }
 
-    fn navigate_back(&mut self) {
-        if self.nav_idx > 0 {
-            self.nav_idx -= 1;
-            let p = self.nav_history[self.nav_idx].clone();
-            self.load_root_path(&p, false);
+    fn current_title(&self) -> String {
+        let t = Text::new(self.settings.language);
+        match self.screen {
+            Screen::Blueprint => t.structure_table().to_string(),
+            Screen::Settings => t.settings_title().to_string(),
+            Screen::Finder => {
+                if let Some(vf) = self.current_path.strip_prefix("__VIRTUAL__:") {
+                    if vf.is_empty() {
+                        t.all_ai_folders().to_string()
+                    } else {
+                        vf.rsplit('/').next().unwrap_or(vf).to_string()
+                    }
+                } else {
+                    let home = dirs::home_dir()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if self.current_path == format!("{home}/Downloads") {
+                        t.fav_downloads().to_string()
+                    } else if self.current_path == format!("{home}/Desktop") {
+                        t.fav_desktop().to_string()
+                    } else if self.current_path == format!("{home}/Documents") {
+                        t.fav_documents().to_string()
+                    } else {
+                        Path::new(&self.current_path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| self.current_path.clone())
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct ControllerIvars {
+    state: RefCell<AppState>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ControllerIvars]
+    pub struct SmartFinderController;
+
+    unsafe impl NSObjectProtocol for SmartFinderController {}
+
+    unsafe impl NSApplicationDelegate for SmartFinderController {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn application_did_finish_launching(&self, _notification: &NSNotification) {
+            self.setup_app_icon_and_menus();
+            self.build_main_window();
+
+            // Optional CLI snapshot verification mode: --snapshot <out.png> [--dir <path>] [--view list|columns|icons|blueprint|settings]
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(pos) = args.iter().position(|a| a == "--snapshot") {
+                if let Some(out_path) = args.get(pos + 1).cloned() {
+                    if let Some(dpos) = args.iter().position(|a| a == "--dir") {
+                        if let Some(d) = args.get(dpos + 1) {
+                            self.ivars().state.borrow_mut().load_root_path(d, false);
+                        }
+                    }
+                    if let Some(vpos) = args.iter().position(|a| a == "--view") {
+                        if let Some(v) = args.get(vpos + 1) {
+                            let mut st = self.ivars().state.borrow_mut();
+                            match v.as_str() {
+                                "columns" => {
+                                    st.screen = Screen::Finder;
+                                    st.view_mode = ViewMode::Columns;
+                                }
+                                "icons" => {
+                                    st.screen = Screen::Finder;
+                                    st.view_mode = ViewMode::Icons;
+                                }
+                                "blueprint" => {
+                                    st.screen = Screen::Blueprint;
+                                }
+                                "settings" => {
+                                    st.screen = Screen::Settings;
+                                }
+                                _ => {
+                                    st.screen = Screen::Finder;
+                                    st.view_mode = ViewMode::List;
+                                }
+                            }
+                        }
+                    }
+                    self.refresh_window_chrome();
+                    self.sync_sidebar_selection();
+                    self.rebuild_content_view();
+                    let ctrl_ptr = self as *const Self as usize;
+                    let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+                        let ctrl = unsafe { &*(ctrl_ptr as *const SmartFinderController) };
+                        ctrl.capture_window_snapshot(&out_path);
+                        let mtm = MainThreadMarker::from(ctrl);
+                        NSApp(mtm).terminate(None);
+                    });
+                    let timer = unsafe {
+                        NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.6, false, &block)
+                    };
+                    self.ivars().state.borrow_mut().poll_timer = Some(timer);
+                    return;
+                }
+            }
+
+            self.start_poll_timer();
+            // Start background sync AFTER the native main window is visible so TCC never blocks window creation
+            let st = self.ivars().state.borrow();
+            if st.settings.auto_sync_enabled {
+                st.coordinator
+                    .trigger_sync(st.profile.clone(), "hybrid".into(), Vec::new());
+                st.coordinator.start_periodic_loop(st.profile.clone());
+            }
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn application_should_terminate_after_last_window_closed(
+            &self,
+            _sender: &NSApplication,
+        ) -> bool {
+            true
         }
     }
 
-    fn navigate_forward(&mut self) {
-        if self.nav_idx + 1 < self.nav_history.len() {
-            self.nav_idx += 1;
-            let p = self.nav_history[self.nav_idx].clone();
-            self.load_root_path(&p, false);
+    unsafe impl NSToolbarDelegate for SmartFinderController {
+        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
+        fn toolbar_default_item_identifiers(
+            &self,
+            _toolbar: &NSToolbar,
+        ) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            self.default_toolbar_identifiers()
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn toolbar_allowed_item_identifiers(
+            &self,
+            _toolbar: &NSToolbar,
+        ) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            self.default_toolbar_identifiers()
+        }
+
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn toolbar_item_for_identifier(
+            &self,
+            _toolbar: &NSToolbar,
+            item_identifier: &NSToolbarItemIdentifier,
+            _flag: bool,
+        ) -> Option<Retained<NSToolbarItem>> {
+            let mtm = MainThreadMarker::from(self);
+            let id_str = item_identifier.to_string();
+            match id_str.as_str() {
+                "sf.nav" => {
+                    let item = NSToolbarItem::initWithItemIdentifier(
+                        NSToolbarItem::alloc(mtm),
+                        item_identifier,
+                    );
+                    item.setNavigational(true);
+                    let img_l = sf_symbol("chevron.left").unwrap();
+                    let img_r = sf_symbol("chevron.right").unwrap();
+                    let imgs = NSArray::from_retained_slice(&[img_l, img_r]);
+                    let seg = unsafe {
+                        NSSegmentedControl::segmentedControlWithImages_trackingMode_target_action(
+                            &imgs,
+                            NSSegmentSwitchTracking::Momentary,
+                            Some(self),
+                            Some(sel!(onNavClick:)),
+                            mtm,
+                        )
+                    };
+                    seg.setWidth_forSegment(28.0, 0);
+                    seg.setWidth_forSegment(28.0, 1);
+                    item.setView(Some(&seg));
+                    item.setLabel(&ns_string("Back / Forward"));
+                    self.ivars().state.borrow_mut().nav_control = Some(seg);
+                    Some(item)
+                }
+                "sf.view" => {
+                    let item = NSMenuToolbarItem::initWithItemIdentifier(
+                        NSMenuToolbarItem::alloc(mtm),
+                        item_identifier,
+                    );
+                    let menu = self.build_view_mode_menu(mtm);
+                    item.setMenu(&menu);
+                    item.setShowsIndicator(true);
+                    let cur_mode = self.ivars().state.borrow().view_mode;
+                    let sym = match cur_mode {
+                        ViewMode::Icons => "square.grid.2x2",
+                        ViewMode::List => "list.bullet",
+                        ViewMode::Columns => "rectangle.split.3x1",
+                    };
+                    if let Some(img) = sf_symbol(sym) {
+                        item.setImage(Some(&img));
+                    }
+                    item.setLabel(&ns_string("View"));
+                    let as_base: Retained<NSToolbarItem> = item.clone().into_super();
+                    self.ivars().state.borrow_mut().view_menu_item = Some(item);
+                    Some(as_base)
+                }
+                "sf.actions" => {
+                    let item = NSMenuToolbarItem::initWithItemIdentifier(
+                        NSMenuToolbarItem::alloc(mtm),
+                        item_identifier,
+                    );
+                    let menu = self.build_actions_menu(mtm);
+                    item.setMenu(&menu);
+                    item.setShowsIndicator(false);
+                    if let Some(img) = sf_symbol("ellipsis") {
+                        item.setImage(Some(&img));
+                    }
+                    item.setLabel(&ns_string("Actions"));
+                    Some(item.into_super())
+                }
+                "sf.search" => {
+                    let item = NSSearchToolbarItem::initWithItemIdentifier(
+                        NSSearchToolbarItem::alloc(mtm),
+                        item_identifier,
+                    );
+                    let sf = item.searchField();
+                    let t = Text::new(self.ivars().state.borrow().settings.language);
+                    sf.setPlaceholderString(Some(&ns_string(t.rag_placeholder())));
+                    unsafe {
+                        sf.setTarget(Some(self));
+                        sf.setAction(Some(sel!(onSearchSubmit:)));
+                        sf.setDelegate(Some(ProtocolObject::from_ref(self)));
+                    }
+                    sf.setSendsWholeSearchString(true);
+                    item.setPreferredWidthForSearchField(240.0);
+                    let as_base: Retained<NSToolbarItem> = item.clone().into_super();
+                    self.ivars().state.borrow_mut().search_item = Some(item);
+                    Some(as_base)
+                }
+                _ => None,
+            }
         }
     }
 
-    fn open_os_file(&mut self, path: &str) {
-        let p = Path::new(path);
-        if is_executable_file(p) {
-            self.show_toast("Executable launch blocked by safety policy. Use Reveal in Finder.");
-            return;
+    unsafe impl NSControlTextEditingDelegate for SmartFinderController {}
+    unsafe impl NSTextFieldDelegate for SmartFinderController {}
+    unsafe impl NSSearchFieldDelegate for SmartFinderController {}
+
+    unsafe impl NSTableViewDataSource for SmartFinderController {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn number_of_rows(&self, table_view: &NSTableView) -> NSInteger {
+            let st = self.ivars().state.borrow();
+            let tag = table_view.tag();
+            match tag {
+                TAG_SIDEBAR => st.sidebar_rows.len() as NSInteger,
+                TAG_LIST => st
+                    .columns
+                    .first()
+                    .map(|c| c.entries.len())
+                    .unwrap_or(0) as NSInteger,
+                TAG_BLUEPRINT => st.virtual_tree.structure_table.len() as NSInteger,
+                TAG_AUDIT => st
+                    .audit_report
+                    .as_ref()
+                    .map(|r| r.roots.len())
+                    .unwrap_or(0) as NSInteger,
+                TAG_TAXONOMY => st.draft.categories.len() as NSInteger,
+                TAG_RAG_RESULTS => st
+                    .rag_result
+                    .as_ref()
+                    .map(|r| r.citations.len())
+                    .unwrap_or(0) as NSInteger,
+                t if t >= TAG_COL_BASE && t < TAG_COL_BASE + 20 => {
+                    let idx = (t - TAG_COL_BASE) as usize;
+                    st.columns
+                        .get(idx)
+                        .map(|c| c.entries.len())
+                        .unwrap_or(0) as NSInteger
+                }
+                _ => 0,
+            }
         }
-        let _ = Command::new("open").arg(path).spawn();
     }
 
-    fn reveal_in_finder(&self, path: &str) {
-        let _ = Command::new("open").arg("-R").arg(path).spawn();
-    }
-
-    fn open_macos_privacy(&self) {
-        let _ = Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
-            .spawn();
-    }
-
-    fn trigger_rag_async(&mut self) {
-        let q = self.rag_query_text.trim().to_string();
-        if q.is_empty() {
-            return;
+    unsafe impl NSTableViewDelegate for SmartFinderController {
+        #[unsafe(method(tableView:isGroupRow:))]
+        fn is_group_row(&self, table_view: &NSTableView, row: NSInteger) -> bool {
+            if table_view.tag() == TAG_SIDEBAR {
+                let st = self.ivars().state.borrow();
+                matches!(st.sidebar_rows.get(row as usize), Some(SidebarEntry::GroupHeader(_)))
+            } else {
+                false
+            }
         }
-        {
-            let mut l = self.rag_loading.lock().unwrap();
-            if *l {
+
+        #[unsafe(method(tableView:shouldSelectRow:))]
+        fn should_select_row(&self, table_view: &NSTableView, row: NSInteger) -> bool {
+            if table_view.tag() == TAG_SIDEBAR {
+                let st = self.ivars().state.borrow();
+                !matches!(
+                    st.sidebar_rows.get(row as usize),
+                    Some(SidebarEntry::GroupHeader(_))
+                )
+            } else {
+                true
+            }
+        }
+
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn view_for_column_row(
+            &self,
+            table_view: &NSTableView,
+            table_column: Option<&NSTableColumn>,
+            row: NSInteger,
+        ) -> Option<Retained<NSView>> {
+            self.build_cell_view(table_view, table_column, row)
+        }
+
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn table_selection_did_change(&self, notification: &NSNotification) {
+            let Some(obj) = notification.object() else {
+                return;
+            };
+            let Ok(tv) = obj.downcast::<NSTableView>() else {
+                return;
+            };
+            let tag = tv.tag();
+            let sel = tv.selectedRow();
+            if sel < 0 {
                 return;
             }
-            *l = true;
+            let r = sel as usize;
+
+            if tag == TAG_SIDEBAR {
+                if self.ivars().state.borrow().suppress_sidebar_select {
+                    return;
+                }
+                let entry = self.ivars().state.borrow().sidebar_rows.get(r).cloned();
+                if let Some(item) = entry {
+                    self.handle_sidebar_click(item);
+                }
+            } else if tag == TAG_LIST {
+                let mut st = self.ivars().state.borrow_mut();
+                if let Some(e) = st.columns.first().and_then(|c| c.entries.get(r)).cloned() {
+                    st.selected_entry = Some(e);
+                }
+            } else if tag >= TAG_COL_BASE && tag < TAG_COL_BASE + 20 {
+                let col_idx = (tag - TAG_COL_BASE) as usize;
+                let clicked_entry = {
+                    let mut st = self.ivars().state.borrow_mut();
+                    let entry = st
+                        .columns
+                        .get(col_idx)
+                        .and_then(|c| c.entries.get(r))
+                        .cloned();
+                    if let Some(ref e) = entry {
+                        st.columns.truncate(col_idx + 1);
+                        if let Some(c) = st.columns.get_mut(col_idx) {
+                            c.selected_path = Some(e.path.clone());
+                        }
+                        st.selected_entry = Some(e.clone());
+                        if e.is_dir {
+                            if let Ok(sub) = st.fetch_entries(&e.path) {
+                                st.columns.push(ColumnData {
+                                    entries: sub,
+                                    selected_path: None,
+                                });
+                            }
+                        }
+                    }
+                    entry
+                };
+                if clicked_entry.is_some() {
+                    self.rebuild_content_view();
+                }
+            }
         }
-        self.rag_open = true;
-        let profile = self.profile.clone();
-        let settings = self.settings.clone();
-        let loading = Arc::clone(&self.rag_loading);
-        let pending = Arc::clone(&self.rag_pending);
-        thread::spawn(move || {
-            let db = ProfileDatabase::new(&profile);
-            let res = rag_query(&q, &settings, &db, 8, None);
-            *pending.lock().unwrap() = Some(res);
-            *loading.lock().unwrap() = false;
+    }
+
+    impl SmartFinderController {
+        #[unsafe(method(onNavClick:))]
+        fn on_nav_click(&self, sender: &NSSegmentedControl) {
+            let seg = sender.selectedSegment();
+            let mut changed = false;
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                if st.screen == Screen::Finder {
+                    if seg == 0 && st.nav_idx > 0 {
+                        st.nav_idx -= 1;
+                        let p = st.nav_history[st.nav_idx].clone();
+                        st.load_root_path(&p, false);
+                        changed = true;
+                    } else if seg == 1 && st.nav_idx + 1 < st.nav_history.len() {
+                        st.nav_idx += 1;
+                        let p = st.nav_history[st.nav_idx].clone();
+                        st.load_root_path(&p, false);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.refresh_window_chrome();
+                self.rebuild_content_view();
+            }
+        }
+
+        #[unsafe(method(onSetViewIcons:))]
+        fn on_set_view_icons(&self, _sender: &AnyObject) {
+            self.set_view_mode(ViewMode::Icons);
+        }
+
+        #[unsafe(method(onSetViewList:))]
+        fn on_set_view_list(&self, _sender: &AnyObject) {
+            self.set_view_mode(ViewMode::List);
+        }
+
+        #[unsafe(method(onSetViewColumns:))]
+        fn on_set_view_columns(&self, _sender: &AnyObject) {
+            self.set_view_mode(ViewMode::Columns);
+        }
+
+        #[unsafe(method(onTableDoubleClick:))]
+        fn on_table_double_click(&self, sender: &NSTableView) {
+            let row = sender.clickedRow();
+            if row < 0 {
+                return;
+            }
+            let r = row as usize;
+            let tag = sender.tag();
+            match tag {
+                TAG_LIST => {
+                    let entry = self
+                        .ivars()
+                        .state
+                        .borrow()
+                        .columns
+                        .first()
+                        .and_then(|c| c.entries.get(r))
+                        .cloned();
+                    if let Some(e) = entry {
+                        self.open_or_enter_entry(&e);
+                    }
+                }
+                t if t >= TAG_COL_BASE && t < TAG_COL_BASE + 20 => {
+                    let col_idx = (t - TAG_COL_BASE) as usize;
+                    let entry = self
+                        .ivars()
+                        .state
+                        .borrow()
+                        .columns
+                        .get(col_idx)
+                        .and_then(|c| c.entries.get(r))
+                        .cloned();
+                    if let Some(e) = entry {
+                        self.open_or_enter_entry(&e);
+                    }
+                }
+                TAG_BLUEPRINT => {
+                    let vf = self
+                        .ivars()
+                        .state
+                        .borrow()
+                        .virtual_tree
+                        .structure_table
+                        .get(r)
+                        .map(|x| x.folder_path.clone());
+                    if let Some(folder) = vf {
+                        {
+                            let mut st = self.ivars().state.borrow_mut();
+                            st.screen = Screen::Finder;
+                            st.load_root_path(&format!("__VIRTUAL__:{folder}"), true);
+                        }
+                        self.refresh_window_chrome();
+                        self.rebuild_content_view();
+                    }
+                }
+                TAG_RAG_RESULTS => {
+                    let cit = self
+                        .ivars()
+                        .state
+                        .borrow()
+                        .rag_result
+                        .as_ref()
+                        .and_then(|res| res.citations.get(r))
+                        .cloned();
+                    if let Some(c) = cit {
+                        let pop_opt = self.ivars().state.borrow().rag_popover.clone();
+                        if let Some(pop) = pop_opt {
+                            pop.close();
+                        }
+                        {
+                            let mut st = self.ivars().state.borrow_mut();
+                            st.screen = Screen::Finder;
+                            st.load_root_path(&c.parent_dir, true);
+                        }
+                        self.refresh_window_chrome();
+                        self.rebuild_content_view();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        #[unsafe(method(onContextOpen:))]
+        fn on_context_open(&self, _sender: &AnyObject) {
+            let entry = self.ivars().state.borrow().selected_entry.clone();
+            if let Some(e) = entry {
+                self.open_or_enter_entry(&e);
+            }
+        }
+
+        #[unsafe(method(onContextReveal:))]
+        fn on_context_reveal(&self, _sender: &AnyObject) {
+            let entry = self.ivars().state.borrow().selected_entry.clone();
+            if let Some(e) = entry {
+                if !e.is_virtual_dir {
+                    let _ = Command::new("open").arg("-R").arg(&e.path).spawn();
+                }
+            }
+        }
+
+        #[unsafe(method(onRescan:))]
+        fn on_rescan(&self, _sender: &AnyObject) {
+            let st = self.ivars().state.borrow();
+            st.coordinator
+                .trigger_sync(st.profile.clone(), "hybrid".into(), Vec::new());
+        }
+
+        #[unsafe(method(onEvolve:))]
+        fn on_evolve(&self, _sender: &AnyObject) {
+            let st = self.ivars().state.borrow();
+            st.coordinator.trigger_evolution_only(st.profile.clone());
+        }
+
+        #[unsafe(method(onAddFolder:))]
+        fn on_add_folder(&self, _sender: &AnyObject) {
+            let mtm = MainThreadMarker::from(self);
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseDirectories(true);
+            panel.setCanChooseFiles(false);
+            panel.setAllowsMultipleSelection(false);
+            if panel.runModal() == NSModalResponseOK {
+                let urls = panel.URLs();
+                if urls.count() > 0 {
+                    let url = urls.objectAtIndex(0);
+                    if let Some(p) = url.path() {
+                        let pstr = p.to_string();
+                        let pb = std::path::PathBuf::from(&pstr);
+                        let mut st = self.ivars().state.borrow_mut();
+                        if !st.draft.watched_source_dirs.contains(&pstr) {
+                            st.draft.watched_source_dirs.push(pstr);
+                        }
+                        st.coordinator
+                            .trigger_sync(st.profile.clone(), "hybrid".into(), vec![pb]);
+                    }
+                }
+            }
+        }
+
+        #[unsafe(method(onToggleHidden:))]
+        fn on_toggle_hidden(&self, _sender: &AnyObject) {
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                st.show_hidden = !st.show_hidden;
+                let cur = st.current_path.clone();
+                st.load_root_path(&cur, false);
+            }
+            self.rebuild_content_view();
+        }
+
+        #[unsafe(method(onOpenSettings:))]
+        fn on_open_settings(&self, _sender: &AnyObject) {
+            self.handle_sidebar_click(SidebarEntry::Settings);
+        }
+
+        #[unsafe(method(onOpenPrivacy:))]
+        fn on_open_privacy(&self, _sender: &AnyObject) {
+            let _ = Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+                .spawn();
+        }
+
+        #[unsafe(method(onFocusSearch:))]
+        fn on_focus_search(&self, _sender: &AnyObject) {
+            let si_opt = self.ivars().state.borrow().search_item.clone();
+            if let Some(si) = si_opt {
+                si.beginSearchInteraction();
+            }
+        }
+
+        #[unsafe(method(onSearchSubmit:))]
+        fn on_search_submit(&self, sender: &NSSearchField) {
+            let q = sender.stringValue().to_string();
+            let trimmed = q.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                st.rag_query_text = trimmed.clone();
+                let mut loading = st.rag_loading.lock().unwrap();
+                if !*loading {
+                    *loading = true;
+                    let profile = st.profile.clone();
+                    let settings = st.settings.clone();
+                    let load_arc = Arc::clone(&st.rag_loading);
+                    let pend_arc = Arc::clone(&st.rag_pending);
+                    thread::spawn(move || {
+                        let db = ProfileDatabase::new(&profile);
+                        let res = rag_query(&trimmed, &settings, &db, 8, None);
+                        *pend_arc.lock().unwrap() = Some(res);
+                        *load_arc.lock().unwrap() = false;
+                    });
+                }
+            }
+            self.show_rag_popover(sender);
+        }
+
+        #[unsafe(method(onCopyMarkdown:))]
+        fn on_copy_markdown(&self, _sender: &AnyObject) {
+            let md = self.ivars().state.borrow().virtual_tree.tree_markdown.clone();
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            unsafe {
+                pb.setString_forType(&ns_string(&md), NSPasteboardTypeString);
+            }
+        }
+
+        #[unsafe(method(onRenameFolder:))]
+        fn on_rename_folder(&self, _sender: &AnyObject) {
+            let (old_folder, new_name) = {
+                let st = self.ivars().state.borrow();
+                let sel_row = st
+                    .blueprint_table
+                    .as_ref()
+                    .map(|t| t.selectedRow())
+                    .unwrap_or(-1);
+                let old = if sel_row >= 0 {
+                    st.virtual_tree
+                        .structure_table
+                        .get(sel_row as usize)
+                        .map(|r| r.folder_path.clone())
+                } else {
+                    None
+                };
+                let new_n = st
+                    .rename_input
+                    .as_ref()
+                    .map(|tf| tf.stringValue().to_string())
+                    .unwrap_or_default();
+                (old, new_n)
+            };
+            if let Some(old_f) = old_folder {
+                if !new_name.trim().is_empty() {
+                    {
+                        let mut st = self.ivars().state.borrow_mut();
+                        let db = ProfileDatabase::new(&st.profile);
+                        st.virtual_tree =
+                            rename_virtual_folder(&st.settings, &db, &old_f, new_name.trim());
+                        st.rebuild_sidebar_model();
+                    }
+                    self.reload_sidebar();
+                    self.rebuild_content_view();
+                }
+            }
+        }
+
+        #[unsafe(method(onRecheckAudit:))]
+        fn on_recheck_audit(&self, _sender: &AnyObject) {
+            self.trigger_audit_async();
+        }
+
+        #[unsafe(method(onSaveSettings:))]
+        fn on_save_settings(&self, _sender: &AnyObject) {
+            self.commit_draft_settings(false);
+        }
+
+        #[unsafe(method(onSaveResync:))]
+        fn on_save_resync(&self, _sender: &AnyObject) {
+            self.commit_draft_settings(true);
+        }
+
+        #[unsafe(method(onLanguageChanged:))]
+        fn on_language_changed(&self, sender: &NSSegmentedControl) {
+            let lang = if sender.selectedSegment() == 1 {
+                AppLanguage::Ko
+            } else {
+                AppLanguage::En
+            };
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                st.draft.language = lang;
+                st.settings.language = lang;
+                let db = ProfileDatabase::new(&st.profile);
+                let _ = db.save_settings(&st.settings);
+                st.rebuild_sidebar_model();
+            }
+            self.refresh_window_chrome();
+            self.reload_sidebar();
+            self.rebuild_content_view();
+        }
+
+        #[unsafe(method(onGranularityChanged:))]
+        fn on_granularity_changed(&self, sender: &NSSegmentedControl) {
+            let g = match sender.selectedSegment() {
+                0 => ClusterGranularity::Compact,
+                2 => ClusterGranularity::Detailed,
+                _ => ClusterGranularity::Balanced,
+            };
+            self.ivars().state.borrow_mut().draft.cluster_granularity = g;
+        }
+
+        #[unsafe(method(onMaxFilesSlider:))]
+        fn on_max_files_slider(&self, sender: &NSSlider) {
+            let val = ((sender.doubleValue() / 500.0).round() as usize * 500).clamp(500, 20_000);
+            let mut st = self.ivars().state.borrow_mut();
+            st.draft.max_indexed_files = val;
+            if let Some(lbl) = &st.max_files_val_label {
+                lbl.setStringValue(&ns_string(&format!("{val}")));
+            }
+        }
+
+        #[unsafe(method(onThresholdSlider:))]
+        fn on_threshold_slider(&self, sender: &NSSlider) {
+            let val = sender.doubleValue().round() as f32;
+            let mut st = self.ivars().state.borrow_mut();
+            st.draft.auto_threshold = val;
+            if let Some(lbl) = &st.threshold_val_label {
+                lbl.setStringValue(&ns_string(&format!("{val:.0}")));
+            }
+        }
+
+        #[unsafe(method(onEvoIntervalSlider:))]
+        fn on_evo_interval_slider(&self, sender: &NSSlider) {
+            let val = sender.doubleValue().round() as u32;
+            let mut st = self.ivars().state.borrow_mut();
+            st.draft.evolution_interval_minutes = val;
+            if let Some(lbl) = &st.evo_val_label {
+                lbl.setStringValue(&ns_string(&format!("{val} min")));
+            }
+        }
+
+        #[unsafe(method(onToggleCheck:))]
+        fn on_toggle_check(&self, sender: &NSButton) {
+            let on = sender.state() == NSControlStateValueOn;
+            let mut st = self.ivars().state.borrow_mut();
+            match sender.tag() {
+                1 => st.draft.group_git_projects = on,
+                2 => st.draft.safety.exclude_sensitive_content = on,
+                3 => st.draft.safety.protect_git_repos = on,
+                4 => st.draft.safety.protect_sync_folders = on,
+                5 => st.draft.safety.allow_external_api = on,
+                _ => {}
+            }
+        }
+
+        #[unsafe(method(onAddCategory:))]
+        fn on_add_category(&self, _sender: &AnyObject) {
+            let mut added = false;
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                let folder = st
+                    .new_cat_folder_input
+                    .as_ref()
+                    .map(|t| t.stringValue().to_string())
+                    .unwrap_or_default();
+                let kws = st
+                    .new_cat_kw_input
+                    .as_ref()
+                    .map(|t| t.stringValue().to_string())
+                    .unwrap_or_default();
+                if !folder.trim().is_empty() {
+                    st.draft.categories.push(CategoryRule {
+                        folder: folder.trim().to_string(),
+                        description: String::new(),
+                        keywords: kws
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                        extensions: Vec::new(),
+                    });
+                    if let Some(tf) = &st.new_cat_folder_input {
+                        tf.setStringValue(&ns_string(""));
+                    }
+                    if let Some(tf) = &st.new_cat_kw_input {
+                        tf.setStringValue(&ns_string(""));
+                    }
+                    added = true;
+                }
+            }
+            if added {
+                let tbl_opt = self.ivars().state.borrow().taxonomy_table.clone();
+                if let Some(tbl) = tbl_opt {
+                    tbl.reloadData();
+                }
+            }
+        }
+
+        #[unsafe(method(onRemoveCategory:))]
+        fn on_remove_category(&self, _sender: &AnyObject) {
+            let mut removed = false;
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                if let Some(tbl) = &st.taxonomy_table {
+                    let r = tbl.selectedRow();
+                    if r >= 0 && (r as usize) < st.draft.categories.len() {
+                        st.draft.categories.remove(r as usize);
+                        removed = true;
+                    }
+                }
+            }
+            if removed {
+                let tbl_opt = self.ivars().state.borrow().taxonomy_table.clone();
+                if let Some(tbl) = tbl_opt {
+                    tbl.reloadData();
+                }
+            }
+        }
+
+        #[unsafe(method(onIconItemClick:))]
+        fn on_icon_item_click(&self, sender: &NSButton) {
+            let idx = sender.tag() as usize;
+            let entry = self
+                .ivars()
+                .state
+                .borrow()
+                .columns
+                .first()
+                .and_then(|c| c.entries.get(idx))
+                .cloned();
+            if let Some(e) = entry {
+                self.open_or_enter_entry(&e);
+            }
+        }
+    }
+);
+
+impl SmartFinderController {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(ControllerIvars {
+            state: RefCell::new(AppState::new()),
         });
+        unsafe { msg_send![super(this), init] }
     }
 
-    fn trigger_audit_async(&mut self) {
-        {
-            let mut l = self.audit_loading.lock().unwrap();
-            if *l {
-                return;
-            }
-            *l = true;
+    fn default_toolbar_identifiers(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        let id_nav = ns_string("sf.nav");
+        let id_view = ns_string("sf.view");
+        let id_actions = ns_string("sf.actions");
+        let id_search = ns_string("sf.search");
+        unsafe {
+            let ids: Vec<&NSToolbarItemIdentifier> = vec![
+                NSToolbarSidebarTrackingSeparatorItemIdentifier,
+                &id_nav,
+                NSToolbarFlexibleSpaceItemIdentifier,
+                &id_view,
+                &id_actions,
+                &id_search,
+            ];
+            NSArray::from_slice(&ids)
         }
-        let profile = self.profile.clone();
-        let settings = self.draft.clone();
-        let loading = Arc::clone(&self.audit_loading);
-        let pending = Arc::clone(&self.audit_pending);
+    }
+
+    fn build_cell_view(
+        &self,
+        table_view: &NSTableView,
+        table_column: Option<&NSTableColumn>,
+        row: NSInteger,
+    ) -> Option<Retained<NSView>> {
+        let mtm = MainThreadMarker::from(self);
+        let st = self.ivars().state.borrow();
+        let tag = table_view.tag();
+        let r = row as usize;
+        let col_w = table_column.map(|c| c.width()).unwrap_or(200.0).max(40.0);
+
+        match tag {
+            TAG_SIDEBAR => {
+                let item = st.sidebar_rows.get(r)?;
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 26.0)),
+                );
+                match item {
+                    SidebarEntry::GroupHeader(title) => {
+                        let tf = make_label(mtm, title, 11.0, true, true);
+                        tf.setFrame(CGRect::new(
+                            CGPoint::new(6.0, 4.0),
+                            CGSize::new((col_w - 12.0).max(20.0), 16.0),
+                        ));
+                        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                        cell.addSubview(&tf);
+                        unsafe { cell.setTextField(Some(&tf)) };
+                    }
+                    SidebarEntry::AllAiFolders => {
+                        let t = Text::new(st.settings.language);
+                        self.populate_sidebar_cell(mtm, &cell, col_w, sf_symbol("sparkles"), t.all_ai_folders(), true);
+                    }
+                    SidebarEntry::StructureTable => {
+                        let t = Text::new(st.settings.language);
+                        self.populate_sidebar_cell(mtm, &cell, col_w, sf_symbol("tablecells"), t.structure_table(), true);
+                    }
+                    SidebarEntry::Location { label, symbol, .. } => {
+                        self.populate_sidebar_cell(mtm, &cell, col_w, sf_symbol(symbol), label, true);
+                    }
+                    SidebarEntry::AiProject { name, idx, .. } => {
+                        let dot = tag_dot_image(name, *idx);
+                        self.populate_sidebar_cell(mtm, &cell, col_w, Some(dot), name, false);
+                    }
+                    SidebarEntry::Settings => {
+                        let t = Text::new(st.settings.language);
+                        self.populate_sidebar_cell(mtm, &cell, col_w, sf_symbol("gearshape"), t.settings_title(), true);
+                    }
+                }
+                Some(cell.into_super())
+            }
+            TAG_LIST => {
+                let entry = st.columns.first()?.entries.get(r)?;
+                let col_id = table_column
+                    .map(|c| c.identifier().to_string())
+                    .unwrap_or_default();
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 24.0)),
+                );
+                match col_id.as_str() {
+                    "name" => {
+                        let icon = macos_entry_icon(entry, 16.0);
+                        let iv = make_icon_view(
+                            mtm,
+                            &icon,
+                            CGRect::new(CGPoint::new(4.0, 4.0), CGSize::new(16.0, 16.0)),
+                        );
+                        let tf = make_label(mtm, &entry.name, 13.0, false, false);
+                        tf.setFrame(CGRect::new(
+                            CGPoint::new(26.0, 3.0),
+                            CGSize::new((col_w - 32.0).max(20.0), 18.0),
+                        ));
+                        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                        cell.addSubview(&iv);
+                        cell.addSubview(&tf);
+                        unsafe {
+                            cell.setImageView(Some(&iv));
+                            cell.setTextField(Some(&tf));
+                        }
+                    }
+                    "size" => {
+                        let s = if entry.is_dir && !entry.is_git_project {
+                            "--".to_string()
+                        } else {
+                            format_bytes(entry.size_bytes)
+                        };
+                        let tf = make_right_label(mtm, &s, 12.0, true);
+                        tf.setFrame(CGRect::new(
+                            CGPoint::new(4.0, 4.0),
+                            CGSize::new((col_w - 10.0).max(20.0), 16.0),
+                        ));
+                        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                        cell.addSubview(&tf);
+                        unsafe { cell.setTextField(Some(&tf)) };
+                    }
+                    "kind" => {
+                        let tf = make_label(mtm, &entry.kind, 12.0, false, true);
+                        tf.setFrame(CGRect::new(
+                            CGPoint::new(4.0, 4.0),
+                            CGSize::new((col_w - 10.0).max(20.0), 16.0),
+                        ));
+                        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                        cell.addSubview(&tf);
+                        unsafe { cell.setTextField(Some(&tf)) };
+                    }
+                    "modified" => {
+                        let d = format_finder_date(&entry.modified_at, st.settings.language);
+                        let tf = make_label(mtm, &d, 12.0, false, true);
+                        tf.setFrame(CGRect::new(
+                            CGPoint::new(4.0, 4.0),
+                            CGSize::new((col_w - 10.0).max(20.0), 16.0),
+                        ));
+                        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                        cell.addSubview(&tf);
+                        unsafe { cell.setTextField(Some(&tf)) };
+                    }
+                    _ => {}
+                }
+                Some(cell.into_super())
+            }
+            t if t >= TAG_COL_BASE && t < TAG_COL_BASE + 20 => {
+                let col_idx = (t - TAG_COL_BASE) as usize;
+                let entry = st.columns.get(col_idx)?.entries.get(r)?;
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 22.0)),
+                );
+                let icon = macos_entry_icon(entry, 16.0);
+                let iv = make_icon_view(
+                    mtm,
+                    &icon,
+                    CGRect::new(CGPoint::new(4.0, 3.0), CGSize::new(16.0, 16.0)),
+                );
+                let tf = make_label(mtm, &entry.name, 13.0, false, false);
+                let right_pad = if entry.is_dir { 22.0 } else { 8.0 };
+                tf.setFrame(CGRect::new(
+                    CGPoint::new(25.0, 2.0),
+                    CGSize::new((col_w - 25.0 - right_pad).max(20.0), 18.0),
+                ));
+                tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                cell.addSubview(&iv);
+                cell.addSubview(&tf);
+                if entry.is_dir {
+                    if let Some(chev) = sf_symbol("chevron.right") {
+                        let cv = make_icon_view(
+                            mtm,
+                            &chev,
+                            CGRect::new(
+                                CGPoint::new((col_w - 16.0).max(28.0), 6.0),
+                                CGSize::new(10.0, 10.0),
+                            ),
+                        );
+                        cv.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+                        cv.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+                        cell.addSubview(&cv);
+                    }
+                }
+                unsafe {
+                    cell.setImageView(Some(&iv));
+                    cell.setTextField(Some(&tf));
+                }
+                Some(cell.into_super())
+            }
+            TAG_BLUEPRINT => {
+                let row_data = st.virtual_tree.structure_table.get(r)?;
+                let col_id = table_column
+                    .map(|c| c.identifier().to_string())
+                    .unwrap_or_default();
+                let text = match col_id.as_str() {
+                    "project" => row_data.project_group.clone(),
+                    "path" => row_data.folder_path.clone(),
+                    "files" => row_data.file_count.to_string(),
+                    "cohesion" => format!("{:.0}%", row_data.cohesion_score),
+                    "rationale" => row_data.rationale.clone(),
+                    _ => String::new(),
+                };
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 24.0)),
+                );
+                let secondary = matches!(col_id.as_str(), "rationale");
+                let tf = make_label(mtm, &text, 12.5, col_id == "project", secondary);
+                tf.setFrame(CGRect::new(
+                    CGPoint::new(4.0, 3.0),
+                    CGSize::new((col_w - 10.0).max(20.0), 18.0),
+                ));
+                tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                cell.addSubview(&tf);
+                unsafe { cell.setTextField(Some(&tf)) };
+                Some(cell.into_super())
+            }
+            TAG_AUDIT => {
+                let rt = st.audit_report.as_ref()?.roots.get(r)?;
+                let col_id = table_column
+                    .map(|c| c.identifier().to_string())
+                    .unwrap_or_default();
+                let t = Text::new(st.settings.language);
+                let text = match col_id.as_str() {
+                    "folder" => rt.name.clone(),
+                    "top" => rt.disk_top_items.to_string(),
+                    "total" => {
+                        if rt.truncated {
+                            format!("{}+", rt.disk_indexable_files)
+                        } else {
+                            rt.disk_indexable_files.to_string()
+                        }
+                    }
+                    "git" => rt.disk_git_projects.to_string(),
+                    "db" => rt.indexed_in_db.to_string(),
+                    "status" => match rt.status {
+                        RootAuditStatus::Ok => t.status_ok().to_string(),
+                        RootAuditStatus::SyncNeeded => t.status_sync().to_string(),
+                        RootAuditStatus::CapReached => t.status_cap().to_string(),
+                        RootAuditStatus::PermissionBlocked => t.status_blocked().to_string(),
+                        RootAuditStatus::Missing => t.status_missing().to_string(),
+                        RootAuditStatus::Error => "Error".into(),
+                    },
+                    _ => String::new(),
+                };
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 24.0)),
+                );
+                let tf = make_label(mtm, &text, 12.0, col_id == "folder", false);
+                if col_id == "status" {
+                    let col = match rt.status {
+                        RootAuditStatus::Ok => NSColor::systemGreenColor(),
+                        RootAuditStatus::SyncNeeded => NSColor::systemOrangeColor(),
+                        RootAuditStatus::CapReached => NSColor::systemBlueColor(),
+                        RootAuditStatus::PermissionBlocked | RootAuditStatus::Error => {
+                            NSColor::systemRedColor()
+                        }
+                        RootAuditStatus::Missing => NSColor::secondaryLabelColor(),
+                    };
+                    tf.setTextColor(Some(&col));
+                }
+                tf.setFrame(CGRect::new(
+                    CGPoint::new(4.0, 3.0),
+                    CGSize::new((col_w - 10.0).max(20.0), 18.0),
+                ));
+                tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                cell.addSubview(&tf);
+                unsafe { cell.setTextField(Some(&tf)) };
+                Some(cell.into_super())
+            }
+            TAG_TAXONOMY => {
+                let cat = st.draft.categories.get(r)?;
+                let col_id = table_column
+                    .map(|c| c.identifier().to_string())
+                    .unwrap_or_default();
+                let text = if col_id == "folder" {
+                    cat.folder.clone()
+                } else {
+                    cat.keywords.join(", ")
+                };
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w, 24.0)),
+                );
+                let tf = make_label(mtm, &text, 12.0, col_id == "folder", col_id != "folder");
+                tf.setFrame(CGRect::new(
+                    CGPoint::new(4.0, 3.0),
+                    CGSize::new((col_w - 10.0).max(20.0), 18.0),
+                ));
+                tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                cell.addSubview(&tf);
+                unsafe { cell.setTextField(Some(&tf)) };
+                Some(cell.into_super())
+            }
+            TAG_RAG_RESULTS => {
+                let c = st.rag_result.as_ref()?.citations.get(r)?;
+                let cell = NSTableCellView::initWithFrame(
+                    NSTableCellView::alloc(mtm),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(420.0, 44.0)),
+                );
+                let title = format!("[{}] {}  ({})", c.index, c.filename, format_bytes(c.size_bytes));
+                let tf1 = make_label(mtm, &title, 12.5, true, false);
+                tf1.setFrame(CGRect::new(
+                    CGPoint::new(6.0, 22.0),
+                    CGSize::new(400.0, 18.0),
+                ));
+                tf1.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                let snippet = c
+                    .matched_passages
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| c.folder_label.clone());
+                let tf2 = make_label(mtm, &snippet, 11.0, false, true);
+                tf2.setFrame(CGRect::new(
+                    CGPoint::new(6.0, 4.0),
+                    CGSize::new(400.0, 16.0),
+                ));
+                tf2.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                cell.addSubview(&tf1);
+                cell.addSubview(&tf2);
+                unsafe { cell.setTextField(Some(&tf1)) };
+                Some(cell.into_super())
+            }
+            _ => None,
+        }
+    }
+
+    fn populate_sidebar_cell(
+        &self,
+        mtm: MainThreadMarker,
+        cell: &NSTableCellView,
+        col_w: f64,
+        icon: Option<Retained<NSImage>>,
+        label: &str,
+        is_symbol: bool,
+    ) {
+        if let Some(img) = icon {
+            let iv = make_icon_view(
+                mtm,
+                &img,
+                CGRect::new(CGPoint::new(4.0, 5.0), CGSize::new(16.0, 16.0)),
+            );
+            if is_symbol {
+                iv.setContentTintColor(Some(&NSColor::labelColor()));
+            }
+            cell.addSubview(&iv);
+            unsafe { cell.setImageView(Some(&iv)) };
+        }
+        let tf = make_label(mtm, label, 13.0, false, false);
+        tf.setFrame(CGRect::new(
+            CGPoint::new(26.0, 4.0),
+            CGSize::new((col_w - 32.0).max(20.0), 18.0),
+        ));
+        tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        cell.addSubview(&tf);
+        unsafe { cell.setTextField(Some(&tf)) };
+    }
+
+    fn setup_app_icon_and_menus(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let app = NSApp(mtm);
+
+        // Set crisp graduation-cap Finder icon
+        let bytes = include_bytes!("../../assets/icon.png");
+        let data = NSData::with_bytes(bytes);
+        if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+            unsafe { app.setApplicationIconImage(Some(&img)) };
+        }
+
+        // Standard macOS Menu Bar with ⌘K, ⌘,, ⌘1/2/3, ⌘Q, ⌘C/V/A
+        let menubar = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("Main"));
+
+        // App menu
+        let app_item = NSMenuItem::new(mtm);
+        let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("Smart Finder"));
+        unsafe {
+            let pref = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns_string("Settings…"),
+                Some(sel!(onOpenSettings:)),
+                &ns_string(","),
+            );
+            pref.setTarget(Some(self));
+            app_menu.addItem(&pref);
+            app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let quit = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns_string("Quit Smart Finder"),
+                Some(sel!(terminate:)),
+                &ns_string("q"),
+            );
+            app_menu.addItem(&quit);
+        }
+        app_item.setSubmenu(Some(&app_menu));
+        menubar.addItem(&app_item);
+
+        // Edit menu (enables ⌘C, ⌘V, ⌘X, ⌘A in search & text fields)
+        let edit_item = NSMenuItem::new(mtm);
+        let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("Edit"));
+        unsafe {
+            for (title, action, key) in [
+                ("Cut", sel!(cut:), "x"),
+                ("Copy", sel!(copy:), "c"),
+                ("Paste", sel!(paste:), "v"),
+                ("Select All", sel!(selectAll:), "a"),
+            ] {
+                let mi = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns_string(title),
+                    Some(action),
+                    &ns_string(key),
+                );
+                edit_menu.addItem(&mi);
+            }
+            edit_menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let find = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns_string("RAG Search"),
+                Some(sel!(onFocusSearch:)),
+                &ns_string("k"),
+            );
+            find.setTarget(Some(self));
+            edit_menu.addItem(&find);
+        }
+        edit_item.setSubmenu(Some(&edit_menu));
+        menubar.addItem(&edit_item);
+
+        // View menu (⌘1 Icons, ⌘2 List, ⌘3 Columns)
+        let view_item = NSMenuItem::new(mtm);
+        let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("View"));
+        unsafe {
+            for (title, action, key) in [
+                ("as Icons", sel!(onSetViewIcons:), "1"),
+                ("as List", sel!(onSetViewList:), "2"),
+                ("as Columns", sel!(onSetViewColumns:), "3"),
+            ] {
+                let mi = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns_string(title),
+                    Some(action),
+                    &ns_string(key),
+                );
+                mi.setTarget(Some(self));
+                view_menu.addItem(&mi);
+            }
+        }
+        view_item.setSubmenu(Some(&view_menu));
+        menubar.addItem(&view_item);
+
+        app.setMainMenu(Some(&menubar));
+    }
+
+    fn build_view_mode_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
+        let t = Text::new(self.ivars().state.borrow().settings.language);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("View"));
+        let cur = self.ivars().state.borrow().view_mode;
+        for (mode, title, sym, action, key) in [
+            (ViewMode::Icons, t.view_icons(), "square.grid.2x2", sel!(onSetViewIcons:), "1"),
+            (ViewMode::List, t.view_list(), "list.bullet", sel!(onSetViewList:), "2"),
+            (ViewMode::Columns, t.view_columns(), "rectangle.split.3x1", sel!(onSetViewColumns:), "3"),
+        ] {
+            let mi = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns_string(title),
+                    Some(action),
+                    &ns_string(key),
+                )
+            };
+            unsafe { mi.setTarget(Some(self)) };
+            if let Some(img) = sf_symbol(sym) {
+                mi.setImage(Some(&img));
+            }
+            mi.setState(if cur == mode {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            menu.addItem(&mi);
+        }
+        menu
+    }
+
+    fn build_actions_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
+        let st = self.ivars().state.borrow();
+        let t = Text::new(st.settings.language);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("Actions"));
+        for (title, action) in [
+            (t.more_rescan(), sel!(onRescan:)),
+            (t.more_evolve(), sel!(onEvolve:)),
+            (t.more_add_watch(), sel!(onAddFolder:)),
+        ] {
+            let mi = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns_string(title),
+                    Some(action),
+                    &ns_string(""),
+                )
+            };
+            unsafe { mi.setTarget(Some(self)) };
+            menu.addItem(&mi);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let hid = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns_string(t.more_show_hidden()),
+                Some(sel!(onToggleHidden:)),
+                &ns_string("."),
+            )
+        };
+        hid.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+        );
+        unsafe { hid.setTarget(Some(self)) };
+        hid.setState(if st.show_hidden {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        menu.addItem(&hid);
+
+        let set_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns_string(t.more_settings()),
+                Some(sel!(onOpenSettings:)),
+                &ns_string(","),
+            )
+        };
+        unsafe { set_item.setTarget(Some(self)) };
+        menu.addItem(&set_item);
+        menu
+    }
+
+    fn build_main_window(&self) {
+        let mtm = MainThreadMarker::from(self);
+
+        let frame = NSRect::new(CGPoint::new(140.0, 120.0), CGSize::new(1120.0, 720.0));
+        let style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        window.setMinSize(NSSize::new(760.0, 480.0));
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setTitleVisibility(NSWindowTitleVisibility::Visible);
+
+        // Authentic macOS 26 NSSplitViewController (OS automatically draws floating Liquid Glass sidebar!)
+        let split_vc = NSSplitViewController::init(NSSplitViewController::alloc(mtm));
+
+        // 1) Sidebar ViewController with SourceList NSTableView
+        let sb_vc = NSViewController::init(NSViewController::alloc(mtm));
+        sb_vc.setPreferredContentSize(NSSize::new(210.0, 720.0));
+        let sb_scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(210.0, 720.0)),
+        );
+        sb_scroll.setDrawsBackground(false);
+        sb_scroll.setHasVerticalScroller(true);
+        sb_scroll.setAutohidesScrollers(true);
+        sb_scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+
+        let sb_table = NSTableView::initWithFrame(
+            NSTableView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(210.0, 720.0)),
+        );
+        sb_table.setTag(TAG_SIDEBAR);
+        sb_table.setStyle(NSTableViewStyle::SourceList);
+        sb_table.setFloatsGroupRows(false);
+        sb_table.setHeaderView(None);
+        sb_table.setRowHeight(26.0);
+        let sb_col =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string("sidebar"));
+        sb_col.setWidth(196.0);
+        sb_table.addTableColumn(&sb_col);
+        unsafe {
+            sb_table.setDataSource(Some(ProtocolObject::from_ref(self)));
+            sb_table.setDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        sb_scroll.setDocumentView(Some(&sb_table));
+        sb_vc.setView(&sb_scroll);
+
+        let sb_item = NSSplitViewItem::sidebarWithViewController(&sb_vc);
+        sb_item.setMinimumThickness(185.0);
+        sb_item.setMaximumThickness(260.0);
+        sb_item.setCanCollapse(true);
+        split_vc.addSplitViewItem(&sb_item);
+
+        // 2) Content ViewController
+        let content_vc = NSViewController::init(NSViewController::alloc(mtm));
+        content_vc.setPreferredContentSize(NSSize::new(910.0, 720.0));
+        let content_root = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(910.0, 720.0)),
+        );
+        content_root.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        content_vc.setView(&content_root);
+
+        let content_item = NSSplitViewItem::splitViewItemWithViewController(&content_vc);
+        content_item.setMinimumThickness(500.0);
+        split_vc.addSplitViewItem(&content_item);
+
+        let initial_title = self.ivars().state.borrow().current_title();
+        split_vc.setTitle(Some(&ns_string(&initial_title)));
+
+        // Mount split_vc first, then restore window size, title, and Unified Toolbar!
+        window.setContentViewController(Some(&split_vc));
+        window.setContentSize(NSSize::new(1120.0, 720.0));
+        window.setTitle(&ns_string(&initial_title));
+
+        // Authentic macOS 26 Tahoe Liquid Glass Unified Toolbar (attached after split_vc so sidebar separator tracks!)
+        let toolbar = NSToolbar::initWithIdentifier(
+            NSToolbar::alloc(mtm),
+            &ns_string("com.smartfinder.main.toolbar"),
+        );
+        toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+        toolbar.setAllowsUserCustomization(false);
+        window.setToolbar(Some(&toolbar));
+
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.window = Some(window.clone());
+            st.split_vc = Some(split_vc);
+            st.toolbar = Some(toolbar);
+            st.sidebar_table = Some(sb_table.clone());
+            st.content_container = Some(content_root);
+        }
+
+        sb_table.reloadData();
+        self.sync_sidebar_selection();
+        self.refresh_window_chrome();
+        self.rebuild_content_view();
+
+        window.center();
+        window.makeKeyAndOrderFront(None);
+        let app = NSApp(mtm);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+
+    fn start_poll_timer(&self) {
+        let ctrl_ptr = self as *const Self as usize;
+        let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+            let ctrl = unsafe { &*(ctrl_ptr as *const SmartFinderController) };
+            ctrl.poll_background_updates();
+        });
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.35, true, &block)
+        };
+        self.ivars().state.borrow_mut().poll_timer = Some(timer);
+    }
+
+    fn poll_background_updates(&self) {
+        let mut tree_updated = false;
+        let mut rag_updated = false;
+        let mut audit_updated = false;
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            let taken_tree = st.coordinator.latest_tree.lock().unwrap().take();
+            if let Some(new_tree) = taken_tree {
+                st.virtual_tree = new_tree;
+                let evos = st.coordinator.latest_evolution.lock().unwrap().clone();
+                st.evolution_runs = evos;
+                st.rebuild_sidebar_model();
+                if st.current_path.starts_with("__VIRTUAL__:") {
+                    let cur = st.current_path.clone();
+                    st.load_root_path(&cur, false);
+                }
+                tree_updated = true;
+            }
+            let taken_rag = st.rag_pending.lock().unwrap().take();
+            if let Some(res) = taken_rag {
+                st.rag_result = Some(res);
+                rag_updated = true;
+            }
+            let taken_audit = st.audit_pending.lock().unwrap().take();
+            if let Some(rep) = taken_audit {
+                st.audit_report = Some(rep);
+                audit_updated = true;
+            }
+        }
+
+        if tree_updated {
+            self.reload_sidebar();
+            let screen = self.ivars().state.borrow().screen;
+            if screen == Screen::Finder || screen == Screen::Blueprint {
+                self.rebuild_content_view();
+            }
+        }
+        if rag_updated {
+            self.refresh_rag_popover_content();
+        }
+        if audit_updated {
+            let st = self.ivars().state.borrow();
+            if let Some(tbl) = &st.audit_table {
+                tbl.reloadData();
+            }
+            if let (Some(lbl), Some(rep)) = (&st.audit_summary_label, &st.audit_report) {
+                let msg = if rep.permission_blocked_count > 0 {
+                    format!(
+                        "DB: {}  ·  AI Tree: {}  ·  Limit: {}  ·  macOS Privacy blocked {} folder(s)",
+                        rep.total_db_files,
+                        rep.total_virtual_tree_files,
+                        rep.max_indexed_files,
+                        rep.permission_blocked_count
+                    )
+                } else {
+                    format!(
+                        "Indexed in DB: {}  ·  In AI Tree: {}  ·  Max Limit: {}",
+                        rep.total_db_files, rep.total_virtual_tree_files, rep.max_indexed_files
+                    )
+                };
+                lbl.setStringValue(&ns_string(&msg));
+            }
+        }
+    }
+
+    fn reload_sidebar(&self) {
+        let sb_opt = self.ivars().state.borrow().sidebar_table.clone();
+        if let Some(sb) = sb_opt {
+            sb.reloadData();
+        }
+        self.sync_sidebar_selection();
+    }
+
+    fn sync_sidebar_selection(&self) {
+        let (sb_opt, row_to_select) = {
+            let st = self.ivars().state.borrow();
+            let row = st.sidebar_rows.iter().position(|r| match (st.screen, r) {
+                (Screen::Settings, SidebarEntry::Settings) => true,
+                (Screen::Blueprint, SidebarEntry::StructureTable) => true,
+                (Screen::Finder, SidebarEntry::AllAiFolders) => st.current_path == "__VIRTUAL__:",
+                (Screen::Finder, SidebarEntry::Location { path, .. }) => &st.current_path == path,
+                (Screen::Finder, SidebarEntry::AiProject { full_path, .. }) => {
+                    st.current_path == format!("__VIRTUAL__:{full_path}")
+                }
+                _ => false,
+            });
+            (st.sidebar_table.clone(), row)
+        };
+        if let (Some(sb), Some(idx)) = (sb_opt, row_to_select) {
+            self.ivars().state.borrow_mut().suppress_sidebar_select = true;
+            let iset = NSIndexSet::indexSetWithIndex(idx);
+            sb.selectRowIndexes_byExtendingSelection(&iset, false);
+            self.ivars().state.borrow_mut().suppress_sidebar_select = false;
+        }
+    }
+
+    fn refresh_window_chrome(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let (title, can_back, can_fwd, view_mode, win_opt, nav_opt, vm_opt) = {
+            let st = self.ivars().state.borrow();
+            (
+                st.current_title(),
+                st.screen == Screen::Finder && st.nav_idx > 0,
+                st.screen == Screen::Finder && st.nav_idx + 1 < st.nav_history.len(),
+                st.view_mode,
+                st.window.clone(),
+                st.nav_control.clone(),
+                st.view_menu_item.clone(),
+            )
+        };
+        if let Some(w) = win_opt {
+            w.setTitle(&ns_string(&title));
+        }
+        if let Some(nav) = nav_opt {
+            nav.setEnabled_forSegment(can_back, 0);
+            nav.setEnabled_forSegment(can_fwd, 1);
+        }
+        if let Some(vm) = vm_opt {
+            let sym = match view_mode {
+                ViewMode::Icons => "square.grid.2x2",
+                ViewMode::List => "list.bullet",
+                ViewMode::Columns => "rectangle.split.3x1",
+            };
+            if let Some(img) = sf_symbol(sym) {
+                vm.setImage(Some(&img));
+            }
+            vm.setMenu(&self.build_view_mode_menu(mtm));
+        }
+    }
+
+    fn set_view_mode(&self, mode: ViewMode) {
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.screen = Screen::Finder;
+            st.view_mode = mode;
+        }
+        self.refresh_window_chrome();
+        self.rebuild_content_view();
+    }
+
+    fn handle_sidebar_click(&self, item: SidebarEntry) {
+        let mut need_audit = false;
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            match item {
+                SidebarEntry::GroupHeader(_) => return,
+                SidebarEntry::AllAiFolders => {
+                    st.screen = Screen::Finder;
+                    st.load_root_path("__VIRTUAL__:", true);
+                }
+                SidebarEntry::StructureTable => {
+                    st.screen = Screen::Blueprint;
+                }
+                SidebarEntry::Location { path, .. } => {
+                    st.screen = Screen::Finder;
+                    st.load_root_path(&path, true);
+                }
+                SidebarEntry::AiProject { full_path, .. } => {
+                    st.screen = Screen::Finder;
+                    st.load_root_path(&format!("__VIRTUAL__:{full_path}"), true);
+                }
+                SidebarEntry::Settings => {
+                    st.draft = st.settings.clone();
+                    st.screen = Screen::Settings;
+                    if st.audit_report.is_none() {
+                        need_audit = true;
+                    }
+                }
+            }
+        }
+        if need_audit {
+            self.trigger_audit_async();
+        }
+        self.refresh_window_chrome();
+        self.rebuild_content_view();
+    }
+
+    fn open_or_enter_entry(&self, entry: &FsEntry) {
+        if entry.is_dir {
+            {
+                let mut st = self.ivars().state.borrow_mut();
+                st.screen = Screen::Finder;
+                st.load_root_path(&entry.path, true);
+            }
+            self.refresh_window_chrome();
+            self.sync_sidebar_selection();
+            self.rebuild_content_view();
+        } else {
+            let p = Path::new(&entry.path);
+            if !is_executable_file(p) {
+                let _ = Command::new("open").arg(&entry.path).spawn();
+            }
+        }
+    }
+
+    fn trigger_audit_async(&self) {
+        let st = self.ivars().state.borrow();
+        let mut l = st.audit_loading.lock().unwrap();
+        if *l {
+            return;
+        }
+        *l = true;
+        let profile = st.profile.clone();
+        let settings = st.draft.clone();
+        let load_arc = Arc::clone(&st.audit_loading);
+        let pend_arc = Arc::clone(&st.audit_pending);
         thread::spawn(move || {
             let db = ProfileDatabase::new(&profile);
             let rep = audit_counts(&settings, &db);
-            *pending.lock().unwrap() = Some(rep);
-            *loading.lock().unwrap() = false;
+            *pend_arc.lock().unwrap() = Some(rep);
+            *load_arc.lock().unwrap() = false;
         });
     }
 
-    fn poll_async_updates(&mut self) {
-        let taken_tree = self.coordinator.latest_tree.lock().unwrap().take();
-        if let Some(new_tree) = taken_tree {
-            let was_empty = self.virtual_tree.total_files == 0;
-            self.virtual_tree = new_tree;
-            self.evolution_runs = self.coordinator.latest_evolution.lock().unwrap().clone();
-            if self.current_path.starts_with("__VIRTUAL__:") {
-                let cur = self.current_path.clone();
-                self.load_root_path(&cur, false);
-            } else if was_empty && self.virtual_tree.total_files > 0 && self.nav_history.len() <= 1
-            {
-                // Auto-present AI Folders once first-paint tree finishes on initial boot
-                self.load_root_path("__VIRTUAL__:", true);
-            }
-        }
-        let taken_rag = self.rag_pending.lock().unwrap().take();
-        if let Some(res) = taken_rag {
-            self.rag_result = Some(res);
-        }
-        let taken_audit = self.audit_pending.lock().unwrap().take();
-        if let Some(rep) = taken_audit {
-            self.audit_report = Some(rep);
-        }
-        if let Some((_, ts)) = &self.toast {
-            if ts.elapsed().as_secs_f32() > 3.5 {
-                self.toast = None;
-            }
-        }
-    }
-
-    fn get_or_load_thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
-        if let Some(cached) = self.thumb_textures.get(path) {
-            return cached.clone();
-        }
-        let handle = image::open(path).ok().map(|img| {
-            let thumb = img.thumbnail(240, 180).to_rgba8();
-            let size = [thumb.width() as usize, thumb.height() as usize];
-            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
-            ctx.load_texture(path, color_img, egui::TextureOptions::LINEAR)
-        });
-        if self.thumb_textures.len() > 120 {
-            self.thumb_textures.clear();
-        }
-        self.thumb_textures.insert(path.to_string(), handle.clone());
-        handle
-    }
-
-    fn current_title(&self, t: &Text) -> String {
-        if self.screen == Screen::Blueprint {
-            return t.structure_table().to_string();
-        }
-        if self.screen == Screen::Settings {
-            return t.settings_title().to_string();
-        }
-        if let Some(vf) = self.current_path.strip_prefix("__VIRTUAL__:") {
-            if vf.is_empty() {
-                t.all_ai_folders().to_string()
-            } else {
-                vf.rsplit('/').next().unwrap_or(vf).to_string()
-            }
-        } else {
-            Path::new(&self.current_path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| self.current_path.clone())
-        }
-    }
-}
-
-impl eframe::App for SmartFinderApp {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // Pure white OpenGL clear color eliminates black seams & rounded corner artifacts
-        [1.0, 1.0, 1.0, 1.0]
-    }
-
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_async_updates();
-
-        let t = Text::new(self.settings.language);
-        let sync_st = self.coordinator.status.lock().unwrap().clone();
-        if sync_st.running
-            || *self.rag_loading.lock().unwrap()
-            || *self.audit_loading.lock().unwrap()
+    fn commit_draft_settings(&self, resync: bool) {
         {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
-        }
-
-        // Cmd+K shortcut for RAG search
-        if ctx.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::K)) {
-            self.rag_open = true;
-            self.rag_focus_requested = true;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.rag_open {
-            self.rag_open = false;
-        }
-
-        // ========== LEFT FLOATING LIQUID GLASS SIDEBAR (macOS Tahoe Finder) ==========
-        egui::SidePanel::left("finder_sidebar")
-            .exact_width(214.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(Color32::WHITE)
-                    .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 4,
-                        top: 6,
-                        bottom: 8,
-                    }),
-            )
-            .show(ctx, |ui| {
-                // Floating rounded glass sidebar card (wraps cleanly around macOS traffic lights)
-                let card_frame = egui::Frame::NONE
-                    .fill(COL_SIDEBAR_CARD)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)))
-                    .corner_radius(CornerRadius::same(14))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 2],
-                        blur: 12,
-                        spread: 0,
-                        color: Color32::from_black_alpha(14),
-                    })
-                    .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: 6,
-                        bottom: 8,
-                    });
-
-                card_frame.show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-
-                    // Top traffic lights safe spacer inside floating card (matches real macOS Finder)
-                    let drag_zone = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 34.0),
-                        egui::Sense::drag(),
-                    );
-                    if drag_zone.1.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-
-                    // Bottom pinned Settings & Live Sync indicator inside card
-                    egui::TopBottomPanel::bottom("sidebar_footer")
-                        .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
-                        .show_separator_line(false)
-                        .show_inside(ui, |ui| {
-                            if sync_st.running {
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(6.0);
-                                    ui.add(egui::Spinner::new().size(11.0).color(COL_TEXT_MUTED));
-                                    let dir_lbl = if sync_st.current_dir.is_empty() {
-                                        sync_st.phase.clone()
-                                    } else {
-                                        sync_st.current_dir.clone()
-                                    };
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} ({})",
-                                            truncate_chars(&dir_lbl, 11),
-                                            sync_st.indexed_files
-                                        ))
-                                        .size(10.5)
-                                        .color(COL_TEXT_MUTED),
-                                    );
-                                });
-                                ui.add_space(4.0);
-                            }
-                            if sidebar_row(
-                                ui,
-                                SidebarIconKind::Gear,
-                                t.settings_title(),
-                                None,
-                                self.screen == Screen::Settings,
-                            )
-                            .clicked()
-                            {
-                                self.draft = self.settings.clone();
-                                self.screen = Screen::Settings;
-                                if self.audit_report.is_none() {
-                                    self.trigger_audit_async();
-                                }
-                            }
-                        });
-
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            // 1) AI Folders section (monochrome dark charcoal line icons)
-                            sidebar_section_header(ui, t.ai_folders());
-
-                            if sidebar_row(
-                                ui,
-                                SidebarIconKind::Sparkles,
-                                t.all_ai_folders(),
-                                Some(self.virtual_tree.total_files),
-                                self.screen == Screen::Finder && self.current_path == "__VIRTUAL__:",
-                            )
-                            .clicked()
-                            {
-                                self.screen = Screen::Finder;
-                                self.load_root_path("__VIRTUAL__:", true);
-                            }
-
-                            if sidebar_row(
-                                ui,
-                                SidebarIconKind::Table,
-                                t.structure_table(),
-                                None,
-                                self.screen == Screen::Blueprint,
-                            )
-                            .clicked()
-                            {
-                                self.screen = Screen::Blueprint;
-                            }
-
-                            // 2) Locations section (matches real Finder 위치/즐겨찾기)
-                            ui.add_space(10.0);
-                            sidebar_section_header(ui, t.locations());
-
-                            let home = dirs::home_dir().unwrap_or_else(|| "/".into());
-                            let locs: Vec<(SidebarIconKind, &str, String)> = vec![
-                                (
-                                    SidebarIconKind::Home,
-                                    t.fav_home(),
-                                    home.to_string_lossy().to_string(),
-                                ),
-                                (
-                                    SidebarIconKind::Desktop,
-                                    t.fav_desktop(),
-                                    home.join("Desktop").to_string_lossy().to_string(),
-                                ),
-                                (
-                                    SidebarIconKind::Downloads,
-                                    t.fav_downloads(),
-                                    home.join("Downloads").to_string_lossy().to_string(),
-                                ),
-                                (
-                                    SidebarIconKind::Documents,
-                                    t.fav_documents(),
-                                    home.join("Documents").to_string_lossy().to_string(),
-                                ),
-                            ];
-                            for (icon_kind, lbl, loc_path) in locs {
-                                let active =
-                                    self.screen == Screen::Finder && self.current_path == loc_path;
-                                if sidebar_row(ui, icon_kind, lbl, None, active).clicked() {
-                                    self.screen = Screen::Finder;
-                                    self.load_root_path(&loc_path, true);
-                                }
-                            }
-
-                            // 3) AI Project Tags section (colored circular dots like macOS Finder Tags!)
-                            if !self.virtual_tree.tree_nodes.is_empty() {
-                                ui.add_space(10.0);
-                                sidebar_section_header(
-                                    ui,
-                                    if self.settings.language == AppLanguage::Ko {
-                                        "AI 프로젝트"
-                                    } else {
-                                        "AI Projects"
-                                    },
-                                );
-                                let mut nav_target: Option<String> = None;
-                                for (idx, node) in
-                                    self.virtual_tree.tree_nodes.iter().take(10).enumerate()
-                                {
-                                    let vpath = format!("__VIRTUAL__:{}", node.full_path);
-                                    let is_active =
-                                        self.screen == Screen::Finder && self.current_path == vpath;
-                                    let dot_color = tag_dot_color(&node.name, idx);
-                                    if sidebar_tag_row(
-                                        ui,
-                                        dot_color,
-                                        &node.name,
-                                        Some(node.file_count),
-                                        is_active,
-                                    )
-                                    .clicked()
-                                    {
-                                        nav_target = Some(vpath);
-                                    }
-                                }
-                                if let Some(vp) = nav_target {
-                                    self.screen = Screen::Finder;
-                                    self.load_root_path(&vp, true);
-                                }
-                            }
-                        });
-                });
-            });
-
-        // ========== MAIN AREA (Borderless Pure White Toolbar + Content in 1 Unified Panel — Zero Seam!) ==========
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(match self.screen {
-                Screen::Finder => Color32::WHITE,
-                Screen::Blueprint | Screen::Settings => COL_CANVAS_BG,
-            }))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-
-                // Seamless 56px borderless toolbar header at the top of CentralPanel
-                egui::Frame::NONE
-                    .fill(Color32::WHITE)
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 16,
-                        top: 12,
-                        bottom: 10,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_height(34.0);
-                        let tb_rect = ui.max_rect();
-                        let bg_drag =
-                            ui.interact(tb_rect, ui.id().with("tb_drag"), egui::Sense::drag());
-                        if bg_drag.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-
-                        ui.horizontal_centered(|ui| {
-                            // Left group: Floating [ ‹  › ] pill capsule + Bold Title
-                            let can_back = self.screen == Screen::Finder && self.nav_idx > 0;
-                            let can_fwd = self.screen == Screen::Finder
-                                && self.nav_idx + 1 < self.nav_history.len();
-                            let (go_back, go_fwd) = nav_pill_capsule(ui, can_back, can_fwd);
-                            if go_back {
-                                self.navigate_back();
-                            }
-                            if go_fwd {
-                                self.navigate_forward();
-                            }
-
-                            ui.add_space(10.0);
-                            let title = truncate_chars(&self.current_title(&t), 28);
-                            ui.label(
-                                RichText::new(title)
-                                    .size(15.5)
-                                    .strong()
-                                    .color(COL_TEXT_PRIMARY),
-                            );
-
-                            // Right group: Floating Liquid Glass pills matching macOS Tahoe Finder
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    // 1) Circular [ 🔍 ] RAG Search floating button (or compact query pill)
-                                    if rag_search_circle_or_pill(
-                                        ui,
-                                        &self.rag_query_text,
-                                        t.rag_placeholder(),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.rag_open = true;
-                                        self.rag_focus_requested = true;
-                                    }
-
-                                    ui.add_space(8.0);
-
-                                    // 2) Circular [ ⋯ ] Actions floating button
-                                    let more_id = ui.make_persistent_id("toolbar_more_menu");
-                                    let more_resp = floating_circle_icon_btn(
-                                        ui,
-                                        ToolbarIconKind::MoreDots,
-                                        "Actions",
-                                    );
-                                    if more_resp.clicked() {
-                                        ui.memory_mut(|m| m.toggle_popup(more_id));
-                                    }
-                                    egui::popup_below_widget(
-                                        ui,
-                                        more_id,
-                                        &more_resp,
-                                        egui::PopupCloseBehavior::CloseOnClick,
-                                        |ui| {
-                                            ui.set_min_width(210.0);
-                                            if ui.button(t.more_rescan()).clicked() {
-                                                self.coordinator.trigger_sync(
-                                                    self.profile.clone(),
-                                                    "hybrid".into(),
-                                                    Vec::new(),
-                                                );
-                                                self.show_toast("Background AI sync started");
-                                            }
-                                            if ui.button(t.more_evolve()).clicked() {
-                                                self.coordinator
-                                                    .trigger_evolution_only(self.profile.clone());
-                                                self.show_toast("AI structure evolution started");
-                                            }
-                                            if ui.button(t.more_add_watch()).clicked() {
-                                                if let Some(picked) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                                {
-                                                    self.coordinator.trigger_sync(
-                                                        self.profile.clone(),
-                                                        "hybrid".into(),
-                                                        vec![picked.clone()],
-                                                    );
-                                                    self.show_toast(format!(
-                                                        "Added & syncing: {}",
-                                                        picked.display()
-                                                    ));
-                                                }
-                                            }
-                                            ui.separator();
-                                            if ui.button(t.more_settings()).clicked() {
-                                                self.draft = self.settings.clone();
-                                                self.screen = Screen::Settings;
-                                                self.trigger_audit_async();
-                                            }
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.show_hidden,
-                                                    t.more_show_hidden(),
-                                                )
-                                                .changed()
-                                            {
-                                                let cur = self.current_path.clone();
-                                                self.load_root_path(&cur, false);
-                                            }
-                                        },
-                                    );
-
-                                    // 3) Floating Pill View Mode Control [ Icons | List | Columns ]
-                                    if self.screen == Screen::Finder {
-                                        ui.add_space(8.0);
-                                        view_mode_segmented_control(ui, &mut self.view_mode, &t);
-                                    }
-                                },
-                            );
-                        });
-                    });
-
-                // Main screen body seamlessly right below the borderless toolbar
-                match self.screen {
-                    Screen::Finder => self.render_finder_screen(ctx, ui, &t),
-                    Screen::Blueprint => self.render_blueprint_screen(ui, &t),
-                    Screen::Settings => self.render_settings_screen(ui, &t),
-                }
-            });
-
-        // ========== RAG SEARCH FLOATING POPOVER (⌘K) ==========
-        if self.rag_open {
-            self.render_rag_popover(ctx, &t);
-        }
-
-        // ========== TOAST NOTIFICATION ==========
-        if let Some((ref msg, _)) = self.toast {
-            egui::Area::new(egui::Id::new("toast_area"))
-                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -38.0])
-                .show(ctx, |ui| {
-                    egui::Frame::NONE
-                        .fill(Color32::from_rgba_unmultiplied(29, 29, 31, 232))
-                        .corner_radius(CornerRadius::same(18))
-                        .inner_margin(egui::Margin::symmetric(16, 8))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(msg).color(Color32::WHITE).size(12.0));
-                        });
-                });
-        }
-    }
-}
-
-impl SmartFinderApp {
-    fn render_finder_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, t: &Text) {
-        if let Some(ref err) = self.dir_error.clone() {
-            ui.centered_and_justified(|ui| {
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(0xFF, 0xF5, 0xF5))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xFE, 0xCD, 0xD3)))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(egui::Margin::same(20))
-                    .show(ui, |ui| {
-                        ui.set_max_width(420.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(err)
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(0x9F, 0x12, 0x39)),
-                            );
-                            ui.add_space(10.0);
-                            if primary_button(ui, t.open_mac_privacy()).clicked() {
-                                self.open_macos_privacy();
-                            }
-                        });
-                    });
-            });
-            return;
-        }
-
-        let entries_empty = self
-            .columns
-            .first()
-            .map(|c| c.entries.is_empty())
-            .unwrap_or(true);
-
-        if entries_empty && self.current_path.starts_with("__VIRTUAL__:") {
-            ui.centered_and_justified(|ui| {
-                ui.vertical_centered(|ui| {
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(68.0, 56.0), egui::Sense::hover());
-                    draw_macos_folder(ui.painter(), icon_rect, false, true);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(t.empty_ai_folders())
-                            .size(13.5)
-                            .color(COL_TEXT_SECONDARY),
-                    );
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if primary_button(ui, t.more_rescan()).clicked() {
-                            self.coordinator.trigger_sync(
-                                self.profile.clone(),
-                                "hybrid".into(),
-                                Vec::new(),
-                            );
-                        }
-                        if secondary_button(ui, t.open_mac_privacy()).clicked() {
-                            self.open_macos_privacy();
-                        }
-                    });
-                });
-            });
-            return;
-        }
-
-        match self.view_mode {
-            ViewMode::Columns => self.render_columns_view(ctx, ui, t),
-            ViewMode::List => self.render_list_view(ui, t),
-            ViewMode::Icons => self.render_icons_view(ctx, ui),
-        }
-    }
-
-    fn render_columns_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, t: &Text) {
-        let mut click_action: Option<(usize, FsEntry)> = None;
-        let mut dbl_action: Option<FsEntry> = None;
-        let mut open_action: Option<String> = None;
-        let mut reveal_action: Option<String> = None;
-
-        let avail_h = ui.available_height().max(240.0);
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.horizontal_top(|ui| {
-                    let total_cols = self.columns.len();
-                    for col_idx in 0..total_cols {
-                        let is_last_col = col_idx + 1 == total_cols;
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(232.0, avail_h),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                let col_rect = ui.max_rect();
-                                // Subtle 1px macOS Finder vertical divider + tiny bottom resize grip (||)
-                                ui.painter().line_segment(
-                                    [col_rect.right_top(), col_rect.right_bottom()],
-                                    Stroke::new(1.0_f32, COL_COL_DIVIDER),
-                                );
-                                let gx = col_rect.right() - 1.0;
-                                let gy = col_rect.bottom() - 12.0;
-                                ui.painter().line_segment(
-                                    [Pos2::new(gx - 2.0, gy), Pos2::new(gx - 2.0, gy + 7.0)],
-                                    Stroke::new(1.0_f32, Color32::from_rgb(0xC8, 0xC8, 0xCE)),
-                                );
-                                ui.painter().line_segment(
-                                    [Pos2::new(gx + 0.5, gy), Pos2::new(gx + 0.5, gy + 7.0)],
-                                    Stroke::new(1.0_f32, Color32::from_rgb(0xC8, 0xC8, 0xCE)),
-                                );
-                                egui::Frame::NONE
-                                    .inner_margin(egui::Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(format!("miller_col_{col_idx}"))
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                let col = &self.columns[col_idx];
-                                                for entry in &col.entries {
-                                                    let is_sel = col.selected_path.as_deref()
-                                                        == Some(&entry.path);
-                                                    let resp = finder_column_row(
-                                                        ui,
-                                                        entry,
-                                                        is_sel,
-                                                        is_last_col,
-                                                    );
-                                                    if resp.clicked() {
-                                                        click_action =
-                                                            Some((col_idx, entry.clone()));
-                                                    }
-                                                    if resp.double_clicked() {
-                                                        dbl_action = Some(entry.clone());
-                                                    }
-                                                    resp.context_menu(|ui| {
-                                                        if !entry.is_virtual_dir {
-                                                            if ui.button(t.open()).clicked() {
-                                                                open_action =
-                                                                    Some(entry.path.clone());
-                                                                ui.close_menu();
-                                                            }
-                                                            if ui
-                                                                .button(t.reveal())
-                                                                .clicked()
-                                                            {
-                                                                reveal_action =
-                                                                    Some(entry.path.clone());
-                                                                ui.close_menu();
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                    });
-                            },
-                        );
-                    }
-
-                    // Quick Look Inspector Column on the right
-                    if let Some(sel) = self.selected_entry.clone() {
-                        if !sel.is_virtual_dir {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(272.0, avail_h),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    egui::Frame::NONE
-                                        .fill(Color32::WHITE)
-                                        .inner_margin(egui::Margin::same(16))
-                                        .show(ui, |ui| {
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("quick_look_pane")
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    ui.vertical_centered(|ui| {
-                                                        if sel.is_image {
-                                                            if let Some(tex) =
-                                                                self.get_or_load_thumb(ctx, &sel.path)
-                                                            {
-                                                                let sz = tex.size_vec2();
-                                                                let scale = (210.0 / sz.x)
-                                                                    .min(150.0 / sz.y)
-                                                                    .min(1.0);
-                                                                ui.add(
-                                                                    egui::Image::new((
-                                                                        tex.id(),
-                                                                        sz * scale,
-                                                                    ))
-                                                                    .corner_radius(
-                                                                        CornerRadius::same(8),
-                                                                    ),
-                                                                );
-                                                            } else {
-                                                                let (r, _) = ui.allocate_exact_size(
-                                                                    Vec2::new(72.0, 68.0),
-                                                                    egui::Sense::hover(),
-                                                                );
-                                                                draw_macos_file(
-                                                                    ui.painter(),
-                                                                    r,
-                                                                    &sel.extension,
-                                                                );
-                                                            }
-                                                        } else if sel.is_dir {
-                                                            let (r, _) = ui.allocate_exact_size(
-                                                                Vec2::new(78.0, 64.0),
-                                                                egui::Sense::hover(),
-                                                            );
-                                                            draw_macos_folder(
-                                                                ui.painter(),
-                                                                r,
-                                                                sel.is_git_project,
-                                                                sel.is_virtual_dir,
-                                                            );
-                                                        } else {
-                                                            let (r, _) = ui.allocate_exact_size(
-                                                                Vec2::new(66.0, 74.0),
-                                                                egui::Sense::hover(),
-                                                            );
-                                                            draw_macos_file(
-                                                                ui.painter(),
-                                                                r,
-                                                                &sel.extension,
-                                                            );
-                                                        }
-
-                                                        ui.add_space(10.0);
-                                                        ui.label(
-                                                            RichText::new(&sel.name)
-                                                                .size(13.5)
-                                                                .strong()
-                                                                .color(COL_TEXT_PRIMARY),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{}  ·  {}",
-                                                                sel.kind,
-                                                                format_bytes(sel.size_bytes)
-                                                            ))
-                                                            .size(11.5)
-                                                            .color(COL_TEXT_MUTED),
-                                                        );
-                                                    });
-
-                                                    ui.add_space(12.0);
-                                                    paint_hairline_h(ui);
-                                                    ui.add_space(10.0);
-
-                                                    // Metadata Info rows
-                                                    inspector_kv(
-                                                        ui,
-                                                        t.col_modified(),
-                                                        &short_date(&sel.modified_at),
-                                                    );
-                                                    if !sel.ai_reason.is_empty() {
-                                                        inspector_kv(ui, "AI", &sel.ai_reason);
-                                                    }
-                                                    if !sel.keywords.is_empty() {
-                                                        ui.add_space(6.0);
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            for kw in sel.keywords.iter().take(6) {
-                                                                egui::Frame::NONE
-                                                                    .fill(Color32::from_rgb(
-                                                                        0xF0, 0xF5, 0xFF,
-                                                                    ))
-                                                                    .corner_radius(
-                                                                        CornerRadius::same(10),
-                                                                    )
-                                                                    .inner_margin(
-                                                                        egui::Margin::symmetric(
-                                                                            7, 2,
-                                                                        ),
-                                                                    )
-                                                                    .show(ui, |ui| {
-                                                                        ui.label(
-                                                                            RichText::new(kw)
-                                                                                .size(10.5)
-                                                                                .color(COL_ACCENT),
-                                                                        );
-                                                                    });
-                                                            }
-                                                        });
-                                                    }
-                                                    if !sel.text_preview.is_empty() {
-                                                        ui.add_space(10.0);
-                                                        egui::Frame::NONE
-                                                            .fill(COL_ROW_ALT)
-                                                            .stroke(Stroke::new(
-                                                                1.0_f32,
-                                                                COL_HAIRLINE,
-                                                            ))
-                                                            .corner_radius(CornerRadius::same(8))
-                                                            .inner_margin(egui::Margin::same(10))
-                                                            .show(ui, |ui| {
-                                                                ui.label(
-                                                                    RichText::new(truncate_chars(
-                                                                        &sel.text_preview,
-                                                                        240,
-                                                                    ))
-                                                                    .size(11.0)
-                                                                    .color(COL_TEXT_SECONDARY),
-                                                                );
-                                                            });
-                                                    }
-
-                                                    ui.add_space(14.0);
-                                                    ui.horizontal(|ui| {
-                                                        if primary_button(ui, t.open()).clicked() {
-                                                            open_action = Some(sel.path.clone());
-                                                        }
-                                                        if secondary_button(
-                                                            ui,
-                                                            t.reveal(),
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            reveal_action = Some(sel.path.clone());
-                                                        }
-                                                    });
-                                                });
-                                        });
-                                },
-                            );
-                        }
-                    }
-                });
-            });
-
-        if let Some((col_idx, entry)) = click_action {
-            self.columns.truncate(col_idx + 1);
-            if let Some(c) = self.columns.get_mut(col_idx) {
-                c.selected_path = Some(entry.path.clone());
+            let mut st = self.ivars().state.borrow_mut();
+            if let Some(tf) = &st.ollama_url_input {
+                st.draft.ai.ollama_base_url = tf.stringValue().to_string();
             }
-            self.selected_entry = Some(entry.clone());
-            if entry.is_dir {
-                if let Ok(sub) = self.fetch_entries(&entry.path) {
-                    self.columns.push(ColumnPane {
-                        _path: entry.path.clone(),
-                        entries: sub,
-                        selected_path: None,
-                    });
-                }
+            if let Some(tf) = &st.ollama_model_input {
+                st.draft.ai.llm_model = tf.stringValue().to_string();
             }
-        }
-        if let Some(entry) = dbl_action {
-            if entry.is_dir {
-                self.load_root_path(&entry.path, true);
-            } else {
-                self.open_os_file(&entry.path);
+            st.settings = st.draft.clone();
+            let db = ProfileDatabase::new(&st.profile);
+            let _ = db.save_settings(&st.settings);
+            if resync {
+                st.coordinator
+                    .trigger_sync(st.profile.clone(), "hybrid".into(), Vec::new());
             }
+            st.rebuild_sidebar_model();
         }
-        if let Some(p) = open_action {
-            self.open_os_file(&p);
-        }
-        if let Some(p) = reveal_action {
-            self.reveal_in_finder(&p);
-        }
+        self.refresh_window_chrome();
+        self.reload_sidebar();
     }
 
-    fn render_list_view(&mut self, ui: &mut egui::Ui, t: &Text) {
-        let entries = self
-            .columns
-            .first()
-            .map(|c| c.entries.clone())
-            .unwrap_or_default();
-        let selected_path = self.selected_entry.as_ref().map(|e| e.path.clone());
-        let mut new_sel: Option<FsEntry> = None;
-        let mut dbl_entry: Option<FsEntry> = None;
-
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::remainder().at_least(240.0).clip(true))
-                    .column(Column::exact(140.0).clip(true))
-                    .column(Column::exact(96.0).clip(true))
-                    .column(Column::exact(140.0).clip(true))
-                    .header(26.0, |mut header| {
-                        for h in [t.col_name(), t.col_modified(), t.col_size(), t.col_kind()] {
-                            header.col(|ui| {
-                                ui.label(
-                                    RichText::new(h)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(COL_TEXT_SECONDARY),
-                                );
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(28.0, entries.len(), |mut row| {
-                            let idx = row.index();
-                            let entry = &entries[idx];
-                            let is_sel = selected_path.as_deref() == Some(&entry.path);
-                            row.set_selected(is_sel);
-
-                            let text_col = if is_sel {
-                                Color32::WHITE
-                            } else {
-                                COL_TEXT_PRIMARY
-                            };
-                            let muted_col = if is_sel {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-                            } else {
-                                COL_TEXT_SECONDARY
-                            };
-
-                            row.col(|ui| {
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(18.0, 16.0),
-                                    egui::Sense::hover(),
-                                );
-                                if entry.is_dir {
-                                    draw_macos_folder(
-                                        ui.painter(),
-                                        icon_rect,
-                                        entry.is_git_project,
-                                        entry.is_virtual_dir,
-                                    );
-                                } else {
-                                    draw_macos_file(ui.painter(), icon_rect, &entry.extension);
-                                }
-                                ui.add_space(4.0);
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.name).size(12.5).color(text_col),
-                                    )
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                                );
-                                if resp.clicked() {
-                                    new_sel = Some(entry.clone());
-                                }
-                                if resp.double_clicked() {
-                                    dbl_entry = Some(entry.clone());
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(short_date(&entry.modified_at))
-                                        .size(11.5)
-                                        .color(muted_col),
-                                );
-                            });
-                            row.col(|ui| {
-                                let sz = if entry.is_dir && !entry.is_git_project {
-                                    "—".into()
-                                } else {
-                                    format_bytes(entry.size_bytes)
-                                };
-                                ui.label(RichText::new(sz).size(11.5).color(muted_col));
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(&entry.kind).size(11.5).color(muted_col),
-                                );
-                            });
-                        });
-                    });
-            });
-
-        if let Some(e) = new_sel {
-            self.selected_entry = Some(e);
-        }
-        if let Some(e) = dbl_entry {
-            if e.is_dir {
-                self.load_root_path(&e.path, true);
-            } else {
-                self.open_os_file(&e.path);
-            }
-        }
-    }
-
-    fn render_icons_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let entries = self
-            .columns
-            .first()
-            .map(|c| c.entries.clone())
-            .unwrap_or_default();
-        let selected_path = self.selected_entry.as_ref().map(|e| e.path.clone());
-        let mut new_sel: Option<FsEntry> = None;
-        let mut dbl_entry: Option<FsEntry> = None;
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(18))
-                    .show(ui, |ui| {
-                        let avail_w = ui.available_width().max(260.0);
-                        let cell_w = 112.0;
-                        let cell_h = 104.0;
-                        let cols = ((avail_w / cell_w).floor() as usize).max(2);
-
-                        for chunk in entries.chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 10.0);
-                                for entry in chunk {
-                                    let is_sel = selected_path.as_deref() == Some(&entry.path);
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(cell_w - 6.0, cell_h),
-                                        egui::Sense::click(),
-                                    );
-                                    let painter = ui.painter().with_clip_rect(rect);
-
-                                    // Selection / hover icon highlight box (macOS Finder style)
-                                    let icon_box = Rect::from_center_size(
-                                        Pos2::new(rect.center().x, rect.top() + 34.0),
-                                        Vec2::new(72.0, 60.0),
-                                    );
-                                    if is_sel {
-                                        painter.rect_filled(
-                                            icon_box,
-                                            CornerRadius::same(8),
-                                            Color32::from_rgba_unmultiplied(0, 0, 0, 20),
-                                        );
-                                    } else if resp.hovered() {
-                                        painter.rect_filled(
-                                            icon_box,
-                                            CornerRadius::same(8),
-                                            Color32::from_rgba_unmultiplied(0, 0, 0, 8),
-                                        );
-                                    }
-
-                                    // Icon / Thumbnail
-                                    let mut drew_thumb = false;
-                                    if entry.is_image && !entry.is_dir {
-                                        if let Some(tex) = self.get_or_load_thumb(ctx, &entry.path)
-                                        {
-                                            let sz = tex.size_vec2();
-                                            let scale = (58.0 / sz.x).min(48.0 / sz.y).min(1.0);
-                                            let img_r = Rect::from_center_size(
-                                                icon_box.center(),
-                                                sz * scale,
-                                            );
-                                            painter.image(
-                                                tex.id(),
-                                                img_r,
-                                                Rect::from_min_max(
-                                                    Pos2::ZERO,
-                                                    Pos2::new(1.0, 1.0),
-                                                ),
-                                                Color32::WHITE,
-                                            );
-                                            painter.rect_stroke(
-                                                img_r,
-                                                CornerRadius::same(4),
-                                                Stroke::new(0.8_f32, COL_HAIRLINE),
-                                                egui::StrokeKind::Outside,
-                                            );
-                                            drew_thumb = true;
-                                        }
-                                    }
-                                    if !drew_thumb {
-                                        if entry.is_dir {
-                                            let fr = Rect::from_center_size(
-                                                icon_box.center(),
-                                                Vec2::new(56.0, 46.0),
-                                            );
-                                            draw_macos_folder(
-                                                &painter,
-                                                fr,
-                                                entry.is_git_project,
-                                                entry.is_virtual_dir,
-                                            );
-                                        } else {
-                                            let dr = Rect::from_center_size(
-                                                icon_box.center(),
-                                                Vec2::new(46.0, 52.0),
-                                            );
-                                            draw_macos_file(&painter, dr, &entry.extension);
-                                        }
-                                    }
-
-                                    // Centered filename pill below icon (single clean line with ellipsis)
-                                    let short = truncate_chars(&entry.name, 14);
-                                    let label_center =
-                                        Pos2::new(rect.center().x, rect.top() + 79.0);
-                                    if is_sel {
-                                        let pill = Rect::from_center_size(
-                                            label_center,
-                                            Vec2::new(rect.width() - 8.0, 20.0),
-                                        );
-                                        painter.rect_filled(
-                                            pill,
-                                            CornerRadius::same(5),
-                                            COL_SELECTION,
-                                        );
-                                    }
-                                    painter.text(
-                                        label_center,
-                                        egui::Align2::CENTER_CENTER,
-                                        short,
-                                        egui::FontId::proportional(11.5),
-                                        if is_sel {
-                                            Color32::WHITE
-                                        } else {
-                                            COL_TEXT_PRIMARY
-                                        },
-                                    );
-
-                                    if resp.clicked() {
-                                        new_sel = Some(entry.clone());
-                                    }
-                                    if resp.double_clicked() {
-                                        dbl_entry = Some(entry.clone());
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-                        }
-                    });
-            });
-
-        if let Some(e) = new_sel {
-            self.selected_entry = Some(e);
-        }
-        if let Some(e) = dbl_entry {
-            if e.is_dir {
-                self.load_root_path(&e.path, true);
-            } else {
-                self.open_os_file(&e.path);
-            }
-        }
-    }
-
-    fn render_blueprint_screen(&mut self, ui: &mut egui::Ui, t: &Text) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(22))
-                    .show(ui, |ui| {
-                        // Top Action Header Card
-                        white_card(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(t.blueprint_title())
-                                            .size(16.0)
-                                            .strong()
-                                            .color(COL_TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(t.blueprint_subtitle())
-                                            .size(12.0)
-                                            .color(COL_TEXT_SECONDARY),
-                                    );
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if primary_button(ui, t.evolve_now()).clicked() {
-                                            self.coordinator
-                                                .trigger_evolution_only(self.profile.clone());
-                                            self.show_toast("Running AI structure evolution...");
-                                        }
-                                        if secondary_button(ui, t.copy_markdown()).clicked() {
-                                            ui.ctx()
-                                                .copy_text(self.virtual_tree.tree_markdown.clone());
-                                            self.show_toast("Copied Markdown tree to clipboard");
-                                        }
-                                    },
-                                );
-                            });
-                        });
-
-                        ui.add_space(12.0);
-
-                        // Evolution Banner
-                        if let Some(latest) = self.evolution_runs.first().cloned() {
-                            white_card(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "AI Auto-Evolution Gen {}  ·  {}",
-                                            latest.generation, latest.summary
-                                        ))
-                                        .size(12.0)
-                                        .strong()
-                                        .color(COL_ACCENT),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if secondary_button(ui, t.evolution_log()).clicked() {
-                                                self.show_evo_log = !self.show_evo_log;
-                                            }
-                                        },
-                                    );
-                                });
-                                if self.show_evo_log {
-                                    ui.add_space(8.0);
-                                    paint_hairline_h(ui);
-                                    ui.add_space(6.0);
-                                    for run in self.evolution_runs.iter().take(6) {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Gen {} ({}) — {} (cohesion {:.1}% -> {:.1}%)",
-                                                run.generation,
-                                                short_date(&run.created_at),
-                                                run.summary,
-                                                run.avg_cohesion_before,
-                                                run.avg_cohesion_after
-                                            ))
-                                            .size(11.5)
-                                            .color(COL_TEXT_SECONDARY),
-                                        );
-                                    }
-                                }
-                            });
-                            ui.add_space(12.0);
-                        }
-
-                        // Structure Table Card
-                        let rows = self.virtual_tree.structure_table.clone();
-                        let mut open_vfolder: Option<String> = None;
-                        let mut open_file_path: Option<String> = None;
-
-                        white_card(ui, |ui| {
-                            if rows.is_empty() {
-                                ui.label(
-                                    RichText::new(t.empty_ai_folders())
-                                        .size(13.0)
-                                        .color(COL_TEXT_MUTED),
-                                );
-                            } else {
-                                TableBuilder::new(ui)
-                                    .striped(true)
-                                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                                    .column(Column::exact(140.0).clip(true))
-                                    .column(Column::remainder().at_least(210.0).clip(true))
-                                    .column(Column::exact(60.0))
-                                    .column(Column::exact(76.0))
-                                    .column(Column::exact(140.0))
-                                    .header(28.0, |mut h| {
-                                        for lbl in [
-                                            "Project",
-                                            "AI Folder Path",
-                                            "Files",
-                                            "Cohesion",
-                                            "Actions",
-                                        ] {
-                                            h.col(|ui| {
-                                                ui.label(
-                                                    RichText::new(lbl)
-                                                        .size(11.5)
-                                                        .strong()
-                                                        .color(COL_TEXT_SECONDARY),
-                                                );
-                                            });
-                                        }
-                                    })
-                                    .body(|body| {
-                                        body.rows(30.0, rows.len(), |mut r| {
-                                            let row = &rows[r.index()];
-                                            r.col(|ui| {
-                                                ui.label(
-                                                    RichText::new(&row.project_group)
-                                                        .size(12.0)
-                                                        .strong(),
-                                                );
-                                            });
-                                            r.col(|ui| {
-                                                if self.renaming_vfolder.as_deref()
-                                                    == Some(&row.folder_path)
-                                                {
-                                                    let te = ui.text_edit_singleline(
-                                                        &mut self.rename_vfolder_input,
-                                                    );
-                                                    if te.lost_focus()
-                                                        && ui.input(|i| {
-                                                            i.key_pressed(egui::Key::Enter)
-                                                        })
-                                                    {
-                                                        let db = ProfileDatabase::new(&self.profile);
-                                                        self.virtual_tree = rename_virtual_folder(
-                                                            &self.settings,
-                                                            &db,
-                                                            &row.folder_path,
-                                                            &self.rename_vfolder_input,
-                                                        );
-                                                        self.renaming_vfolder = None;
-                                                        self.show_toast("AI folder renamed");
-                                                    }
-                                                } else if ui
-                                                    .link(
-                                                        RichText::new(&row.folder_path)
-                                                            .size(12.0)
-                                                            .color(COL_ACCENT),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    if self.expanded_bp_folder.as_deref()
-                                                        == Some(&row.folder_path)
-                                                    {
-                                                        self.expanded_bp_folder = None;
-                                                    } else {
-                                                        self.expanded_bp_folder =
-                                                            Some(row.folder_path.clone());
-                                                    }
-                                                }
-                                            });
-                                            r.col(|ui| {
-                                                ui.label(
-                                                    RichText::new(row.file_count.to_string())
-                                                        .size(12.0),
-                                                );
-                                            });
-                                            r.col(|ui| {
-                                                let col = if row.cohesion_score >= 65.0 {
-                                                    Color32::from_rgb(0x16, 0xA3, 0x4A)
-                                                } else {
-                                                    Color32::from_rgb(0xD9, 0x77, 0x06)
-                                                };
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{:.0}%",
-                                                        row.cohesion_score
-                                                    ))
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(col),
-                                                );
-                                            });
-                                            r.col(|ui| {
-                                                if secondary_small_btn(ui, t.open()).clicked() {
-                                                    open_vfolder = Some(row.folder_path.clone());
-                                                }
-                                                if secondary_small_btn(ui, t.rename()).clicked() {
-                                                    self.renaming_vfolder =
-                                                        Some(row.folder_path.clone());
-                                                    self.rename_vfolder_input =
-                                                        row.folder_path.clone();
-                                                }
-                                            });
-                                        });
-                                    });
-                            }
-                        });
-
-                        if let Some(ref exp_folder) = self.expanded_bp_folder.clone() {
-                            ui.add_space(12.0);
-                            white_card(ui, |ui| {
-                                ui.label(RichText::new(exp_folder).size(13.0).strong());
-                                ui.add_space(6.0);
-                                for m in self
-                                    .virtual_tree
-                                    .mappings
-                                    .iter()
-                                    .filter(|m| &m.virtual_folder == exp_folder)
-                                    .take(25)
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&m.filename).size(12.0));
-                                        ui.label(
-                                            RichText::new(truncate_chars(&m.source_path, 58))
-                                                .size(10.5)
-                                                .monospace()
-                                                .color(COL_TEXT_MUTED),
-                                        );
-                                        if secondary_small_btn(ui, t.open()).clicked() {
-                                            open_file_path = Some(m.source_path.clone());
-                                        }
-                                    });
-                                }
-                            });
-                        }
-
-                        if let Some(vf) = open_vfolder {
-                            self.screen = Screen::Finder;
-                            self.load_root_path(&format!("__VIRTUAL__:{vf}"), true);
-                        }
-                        if let Some(fp) = open_file_path {
-                            self.open_os_file(&fp);
-                        }
-                    });
-            });
-    }
-
-    fn render_settings_screen(&mut self, ui: &mut egui::Ui, t: &Text) {
-        // Top Settings Segmented Tab Bar + Save Buttons
-        egui::Frame::NONE
-            .fill(COL_TOOLBAR_BG)
-            .inner_margin(egui::Margin::symmetric(22, 10))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    egui::Frame::NONE
-                        .fill(Color32::from_rgb(0xE8, 0xE8, 0xED))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for (tab_id, lbl) in [
-                                    (SettingsTab::Audit, t.tab_audit()),
-                                    (SettingsTab::Tuning, t.tab_tuning()),
-                                    (SettingsTab::Taxonomy, t.tab_taxonomy()),
-                                    (SettingsTab::General, t.tab_general()),
-                                ] {
-                                    let active = self.settings_tab == tab_id;
-                                    let btn = egui::Button::new(
-                                        RichText::new(lbl).size(12.0).color(if active {
-                                            COL_TEXT_PRIMARY
-                                        } else {
-                                            COL_TEXT_SECONDARY
-                                        }),
-                                    )
-                                    .fill(if active {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(if active {
-                                        Stroke::new(0.8_f32, COL_HAIRLINE)
-                                    } else {
-                                        Stroke::NONE
-                                    })
-                                    .corner_radius(CornerRadius::same(6));
-                                    if ui.add(btn).clicked() {
-                                        self.settings_tab = tab_id;
-                                        if tab_id == SettingsTab::Audit
-                                            && self.audit_report.is_none()
-                                        {
-                                            self.trigger_audit_async();
-                                        }
-                                    }
-                                }
-                            });
-                        });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, t.save_resync()).clicked() {
-                            self.settings = self.draft.clone();
-                            let db = ProfileDatabase::new(&self.profile);
-                            let _ = db.save_settings(&self.settings);
-                            self.coordinator.trigger_sync(
-                                self.profile.clone(),
-                                "hybrid".into(),
-                                Vec::new(),
-                            );
-                            self.show_toast("Settings saved — resync started");
-                        }
-                        if secondary_button(ui, t.save_settings()).clicked() {
-                            self.settings = self.draft.clone();
-                            let db = ProfileDatabase::new(&self.profile);
-                            let _ = db.save_settings(&self.settings);
-                            self.show_toast("Settings saved");
-                        }
-                    });
-                });
-            });
-        paint_hairline_h(ui);
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(22))
-                    .show(ui, |ui| match self.settings_tab {
-                        SettingsTab::Audit => {
-                            white_card(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(t.audit_heading())
-                                            .size(15.0)
-                                            .strong()
-                                            .color(COL_TEXT_PRIMARY),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if primary_button(ui, t.recheck_counts()).clicked() {
-                                                self.trigger_audit_async();
-                                            }
-                                            if secondary_button(ui, t.add_folder()).clicked() {
-                                                if let Some(p) =
-                                                    rfd::FileDialog::new().pick_folder()
-                                                {
-                                                    let s = p.to_string_lossy().to_string();
-                                                    if !self.draft.watched_source_dirs.contains(&s)
-                                                    {
-                                                        self.draft.watched_source_dirs.push(s);
-                                                        self.trigger_audit_async();
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(12.0);
-
-                                if *self.audit_loading.lock().unwrap() {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label("Auditing disk counts vs Smart Finder DB...");
-                                    });
-                                }
-
-                                if let Some(rep) = self.audit_report.clone() {
-                                    if rep.permission_blocked_count > 0 {
-                                        egui::Frame::NONE
-                                            .fill(Color32::from_rgb(0xFF, 0xF1, 0xF2))
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                Color32::from_rgb(0xFE, 0xCD, 0xD3),
-                                            ))
-                                            .corner_radius(CornerRadius::same(10))
-                                            .inner_margin(egui::Margin::same(12))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(t.perm_banner())
-                                                        .size(12.0)
-                                                        .color(Color32::from_rgb(0x9F, 0x12, 0x39)),
-                                                );
-                                                ui.add_space(6.0);
-                                                if primary_button(ui, t.open_mac_privacy()).clicked() {
-                                                    self.open_macos_privacy();
-                                                }
-                                            });
-                                        ui.add_space(12.0);
-                                    }
-
-                                    // Summary cards
-                                    ui.horizontal_wrapped(|ui| {
-                                        stat_card(
-                                            ui,
-                                            "Indexed in DB",
-                                            &rep.total_db_files.to_string(),
-                                            COL_TEXT_PRIMARY,
-                                        );
-                                        stat_card(
-                                            ui,
-                                            "In AI Tree",
-                                            &rep.total_virtual_tree_files.to_string(),
-                                            COL_ACCENT,
-                                        );
-                                        stat_card(
-                                            ui,
-                                            "Max Limit",
-                                            &rep.max_indexed_files.to_string(),
-                                            COL_TEXT_SECONDARY,
-                                        );
-                                    });
-                                    ui.add_space(14.0);
-
-                                    // Parity Table
-                                    TableBuilder::new(ui)
-                                        .striped(true)
-                                        .cell_layout(egui::Layout::left_to_right(
-                                            egui::Align::Center,
-                                        ))
-                                        .column(Column::remainder().at_least(180.0).clip(true))
-                                        .column(Column::exact(96.0))
-                                        .column(Column::exact(96.0))
-                                        .column(Column::exact(76.0))
-                                        .column(Column::exact(76.0))
-                                        .column(Column::exact(126.0))
-                                        .header(26.0, |mut h| {
-                                            for lbl in [
-                                                "Folder",
-                                                "Disk (Top)",
-                                                "Disk (Total)",
-                                                "Git",
-                                                "In DB",
-                                                "Status",
-                                            ] {
-                                                h.col(|ui| {
-                                                    ui.label(
-                                                        RichText::new(lbl)
-                                                            .size(11.5)
-                                                            .strong()
-                                                            .color(COL_TEXT_SECONDARY),
-                                                    );
-                                                });
-                                            }
-                                        })
-                                        .body(|body| {
-                                            body.rows(30.0, rep.roots.len(), |mut r| {
-                                                let rt = &rep.roots[r.index()];
-                                                r.col(|ui| {
-                                                    ui.label(
-                                                        RichText::new(&rt.name)
-                                                            .size(12.0)
-                                                            .strong(),
-                                                    );
-                                                });
-                                                r.col(|ui| {
-                                                    ui.label(rt.disk_top_items.to_string());
-                                                });
-                                                r.col(|ui| {
-                                                    let s = if rt.truncated {
-                                                        format!("{}+", rt.disk_indexable_files)
-                                                    } else {
-                                                        rt.disk_indexable_files.to_string()
-                                                    };
-                                                    ui.label(s);
-                                                });
-                                                r.col(|ui| {
-                                                    ui.label(rt.disk_git_projects.to_string());
-                                                });
-                                                r.col(|ui| {
-                                                    ui.label(
-                                                        RichText::new(rt.indexed_in_db.to_string())
-                                                            .strong()
-                                                            .color(COL_ACCENT),
-                                                    );
-                                                });
-                                                r.col(|ui| {
-                                                    let (badge, col) = match rt.status {
-                                                        RootAuditStatus::Ok => (
-                                                            "OK · Synced",
-                                                            Color32::from_rgb(0x16, 0xA3, 0x4A),
-                                                        ),
-                                                        RootAuditStatus::SyncNeeded => (
-                                                            "Sync Needed",
-                                                            Color32::from_rgb(0xD9, 0x77, 0x06),
-                                                        ),
-                                                        RootAuditStatus::CapReached => (
-                                                            "Cap Reached",
-                                                            COL_ACCENT,
-                                                        ),
-                                                        RootAuditStatus::PermissionBlocked => (
-                                                            "Permission Blocked",
-                                                            Color32::from_rgb(0xDC, 0x26, 0x26),
-                                                        ),
-                                                        RootAuditStatus::Missing => {
-                                                            ("Missing", COL_TEXT_MUTED)
-                                                        }
-                                                        RootAuditStatus::Error => (
-                                                            "Error",
-                                                            Color32::from_rgb(0xDC, 0x26, 0x26),
-                                                        ),
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(badge)
-                                                            .size(11.5)
-                                                            .strong()
-                                                            .color(col),
-                                                    );
-                                                });
-                                            });
-                                        });
-                                }
-                            });
-                        }
-                        SettingsTab::Tuning => {
-                            white_card(ui, |ui| {
-                                ui.label(
-                                    RichText::new(t.tab_tuning())
-                                        .size(15.0)
-                                        .strong()
-                                        .color(COL_TEXT_PRIMARY),
-                                );
-                                ui.add_space(12.0);
-
-                                ui.horizontal(|ui| {
-                                    ui.label(t.max_files_label());
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.draft.max_indexed_files,
-                                            500..=20_000,
-                                        )
-                                        .step_by(500.0),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(t.auto_threshold_label());
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.draft.auto_threshold,
-                                            50.0..=95.0,
-                                        )
-                                        .step_by(1.0),
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(t.granularity_label());
-                                    for (g, lbl) in [
-                                        (ClusterGranularity::Compact, "Compact"),
-                                        (ClusterGranularity::Balanced, "Balanced"),
-                                        (ClusterGranularity::Detailed, "Detailed"),
-                                    ] {
-                                        if ui
-                                            .selectable_label(self.draft.cluster_granularity == g, lbl)
-                                            .clicked()
-                                        {
-                                            self.draft.cluster_granularity = g;
-                                        }
-                                    }
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(t.evo_interval_label());
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut self.draft.evolution_interval_minutes,
-                                            0..=60,
-                                        )
-                                        .suffix(" min"),
-                                    );
-                                });
-                                ui.add_space(8.0);
-                                ui.checkbox(
-                                    &mut self.draft.group_git_projects,
-                                    t.group_git_label(),
-                                );
-
-                                ui.add_space(14.0);
-                                paint_hairline_h(ui);
-                                ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("5-Axis Hybrid Scoring Weights").strong(),
-                                    );
-                                    if secondary_small_btn(ui, "Reset Defaults").clicked() {
-                                        self.draft.weights = HybridWeights::default();
-                                    }
-                                });
-                                ui.add_space(6.0);
-                                ui.add(
-                                    egui::Slider::new(&mut self.draft.weights.content, 0.0..=1.0)
-                                        .text("Content Semantic"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.draft.weights.filename, 0.0..=1.0)
-                                        .text("Filename"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.draft.weights.path, 0.0..=1.0)
-                                        .text("Path Context"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut self.draft.weights.filetype,
-                                        0.0..=1.0,
-                                    )
-                                    .text("File Format"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(&mut self.draft.weights.recency, 0.0..=1.0)
-                                        .text("Recency"),
-                                );
-                            });
-                        }
-                        SettingsTab::Taxonomy => {
-                            white_card(ui, |ui| {
-                                ui.label(
-                                    RichText::new(t.tab_taxonomy())
-                                        .size(15.0)
-                                        .strong()
-                                        .color(COL_TEXT_PRIMARY),
-                                );
-                                ui.add_space(10.0);
-                                let mut to_remove: Option<usize> = None;
-                                for (idx, cat) in self.draft.categories.iter_mut().enumerate() {
-                                    egui::Frame::NONE
-                                        .fill(COL_ROW_ALT)
-                                        .stroke(Stroke::new(1.0_f32, COL_HAIRLINE))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::same(10))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&cat.folder)
-                                                        .strong()
-                                                        .color(COL_ACCENT),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        if secondary_small_btn(ui, "Remove")
-                                                            .clicked()
-                                                        {
-                                                            to_remove = Some(idx);
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                            let mut kws = cat.keywords.join(", ");
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(&mut kws)
-                                                        .desired_width(f32::INFINITY),
-                                                )
-                                                .changed()
-                                            {
-                                                cat.keywords = kws
-                                                    .split(',')
-                                                    .map(|s| s.trim().to_string())
-                                                    .filter(|s| !s.is_empty())
-                                                    .collect();
-                                            }
-                                        });
-                                    ui.add_space(6.0);
-                                }
-                                if let Some(idx) = to_remove {
-                                    self.draft.categories.remove(idx);
-                                }
-
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.new_cat_folder)
-                                            .hint_text("05. Research/Papers")
-                                            .desired_width(210.0),
-                                    );
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.new_cat_keywords)
-                                            .hint_text("arxiv, paper, experiment")
-                                            .desired_width(240.0),
-                                    );
-                                    if primary_button(ui, "+ Add Rule").clicked()
-                                        && !self.new_cat_folder.trim().is_empty()
-                                    {
-                                        self.draft.categories.push(CategoryRule {
-                                            folder: self.new_cat_folder.trim().to_string(),
-                                            description: String::new(),
-                                            keywords: self
-                                                .new_cat_keywords
-                                                .split(',')
-                                                .map(|s| s.trim().to_string())
-                                                .filter(|s| !s.is_empty())
-                                                .collect(),
-                                            extensions: Vec::new(),
-                                        });
-                                        self.new_cat_folder.clear();
-                                        self.new_cat_keywords.clear();
-                                    }
-                                });
-                            });
-                        }
-                        SettingsTab::General => {
-                            white_card(ui, |ui| {
-                                ui.label(
-                                    RichText::new(t.tab_general())
-                                        .size(15.0)
-                                        .strong()
-                                        .color(COL_TEXT_PRIMARY),
-                                );
-                                ui.add_space(12.0);
-
-                                // Language Selector (English default / Korean instant switch)
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(t.language_label()).strong());
-                                    if ui
-                                        .selectable_label(
-                                            self.draft.language == AppLanguage::En,
-                                            "English (Default)",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.draft.language = AppLanguage::En;
-                                        self.settings.language = AppLanguage::En;
-                                        let db = ProfileDatabase::new(&self.profile);
-                                        let _ = db.save_settings(&self.settings);
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            self.draft.language == AppLanguage::Ko,
-                                            "한국어",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.draft.language = AppLanguage::Ko;
-                                        self.settings.language = AppLanguage::Ko;
-                                        let db = ProfileDatabase::new(&self.profile);
-                                        let _ = db.save_settings(&self.settings);
-                                    }
-                                });
-
-                                ui.add_space(14.0);
-                                paint_hairline_h(ui);
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Local AI Backend (100% Local-First)").strong());
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label("LLM Backend:");
-                                    for b in ["builtin", "ollama"] {
-                                        if ui
-                                            .selectable_label(self.draft.ai.llm_backend == b, b)
-                                            .clicked()
-                                        {
-                                            self.draft.ai.llm_backend = b.to_string();
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Ollama URL (Local/Tailscale):");
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.draft.ai.ollama_base_url,
-                                        )
-                                        .desired_width(260.0),
-                                    );
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Ollama Model:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.draft.ai.llm_model)
-                                            .desired_width(200.0),
-                                    );
-                                });
-
-                                ui.add_space(14.0);
-                                paint_hairline_h(ui);
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new("Safety Guardrails (Developer Mac)").strong(),
-                                );
-                                ui.add_space(6.0);
-                                ui.checkbox(
-                                    &mut self.draft.safety.exclude_sensitive_content,
-                                    "Exclude .env, private keys, tokens, .ssh, .aws",
-                                );
-                                ui.checkbox(
-                                    &mut self.draft.safety.protect_git_repos,
-                                    "Never move files inside .git repositories",
-                                );
-                                ui.checkbox(
-                                    &mut self.draft.safety.protect_sync_folders,
-                                    "Treat iCloud / OneDrive / Dropbox as read-only",
-                                );
-                                ui.checkbox(
-                                    &mut self.draft.safety.allow_external_api,
-                                    "Allow external non-private AI endpoints (Default: OFF)",
-                                );
-                            });
-                        }
-                    });
-            });
-    }
-
-    fn render_rag_popover(&mut self, ctx: &egui::Context, t: &Text) {
-        let mut jump_to: Option<(String, String)> = None;
-        let mut open_p: Option<String> = None;
-
-        egui::Window::new(t.rag_answer())
-            .anchor(egui::Align2::RIGHT_TOP, [-16.0, 58.0])
-            .default_width(470.0)
-            .max_width(470.0)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(Color32::WHITE)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD1, 0xD1, 0xD6)))
-                    .corner_radius(CornerRadius::same(14))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 10],
-                        blur: 28,
-                        spread: 0,
-                        color: Color32::from_black_alpha(38),
-                    })
-                    .inner_margin(egui::Margin::same(14)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.rag_query_text)
-                            .desired_width(324.0)
-                            .hint_text(t.rag_placeholder()),
-                    );
-                    if self.rag_focus_requested {
-                        resp.request_focus();
-                        self.rag_focus_requested = false;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        self.trigger_rag_async();
-                    }
-                    if primary_button(ui, t.rag_search_btn()).clicked() {
-                        self.trigger_rag_async();
-                    }
-                    if secondary_small_btn(ui, "Close").clicked() {
-                        self.rag_open = false;
-                    }
-                });
-                ui.add_space(10.0);
-
-                if *self.rag_loading.lock().unwrap() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Searching local files...");
-                    });
-                } else if let Some(ref res) = self.rag_result {
-                    egui::Frame::NONE
-                        .fill(Color32::from_rgb(0xF0, 0xF7, 0xFF))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD0, 0xE5, 0xFF)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(t.rag_answer())
-                                        .strong()
-                                        .color(COL_ACCENT),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(format!("{} ms", res.duration_ms))
-                                                .size(10.5)
-                                                .color(COL_TEXT_MUTED),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(&res.answer).size(12.0));
-                        });
-                    ui.add_space(8.0);
-                    if res.citations.is_empty() {
-                        ui.label(
-                            RichText::new(t.rag_no_matches())
-                                .size(12.0)
-                                .color(COL_TEXT_MUTED),
-                        );
-                    } else {
-                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                            for c in &res.citations {
-                                ui.horizontal(|ui| {
-                                    let lbl = format!("[{}] {}", c.index, c.filename);
-                                    if ui
-                                        .link(
-                                            RichText::new(truncate_chars(&lbl, 40))
-                                                .strong()
-                                                .color(COL_TEXT_PRIMARY),
-                                        )
-                                        .clicked()
-                                    {
-                                        jump_to = Some((c.parent_dir.clone(), c.path.clone()));
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if secondary_small_btn(ui, t.open()).clicked() {
-                                                open_p = Some(c.path.clone());
-                                            }
-                                            ui.label(
-                                                RichText::new(format_bytes(c.size_bytes))
-                                                    .size(10.5)
-                                                    .color(COL_TEXT_MUTED),
-                                            );
-                                        },
-                                    );
-                                });
-                                if let Some(p) = c.matched_passages.first() {
-                                    ui.label(
-                                        RichText::new(truncate_chars(p, 140))
-                                            .size(11.0)
-                                            .color(COL_TEXT_SECONDARY),
-                                    );
-                                }
-                                ui.add_space(6.0);
-                            }
-                        });
-                    }
-                }
-            });
-
-        if let Some((parent, _file)) = jump_to {
-            self.screen = Screen::Finder;
-            self.rag_open = false;
-            self.load_root_path(&parent, true);
-        }
-        if let Some(p) = open_p {
-            self.open_os_file(&p);
-        }
-    }
-}
-
-fn setup_macos_fonts_and_style(ctx: &egui::Context) {
-    // Load macOS native Korean + English system fonts (AppleSDGothicNeo + AppleGothic fallback)
-    let mut fonts = FontDefinitions::default();
-    let font_candidates = [
-        ("macos_sd_gothic", "/System/Library/Fonts/AppleSDGothicNeo.ttc"),
-        (
-            "macos_apple_gothic",
-            "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
-        ),
-        ("macos_arial_uni", "/Library/Fonts/Arial Unicode.ttf"),
-        (
-            "macos_arial_uni_supp",
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        ),
-    ];
-    let mut loaded_keys = Vec::new();
-    for (key, fp) in font_candidates {
-        if let Ok(bytes) = std::fs::read(fp) {
-            fonts
-                .font_data
-                .insert(key.to_owned(), std::sync::Arc::new(FontData::from_owned(bytes)));
-            loaded_keys.push(key.to_owned());
-            if loaded_keys.len() >= 2 {
-                break;
-            }
-        }
-    }
-    for (i, key) in loaded_keys.iter().enumerate() {
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(i, key.clone());
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .push(key.clone());
-    }
-    ctx.set_fonts(fonts);
-
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = Color32::WHITE;
-    visuals.window_fill = Color32::WHITE;
-    visuals.window_stroke = Stroke::new(1.0_f32, COL_HAIRLINE);
-    visuals.faint_bg_color = COL_ROW_ALT;
-    visuals.extreme_bg_color = Color32::WHITE;
-    // Crucial: soften egui's default dark panel separator lines to macOS 1px hairline!
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, COL_HAIRLINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, COL_TEXT_PRIMARY);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0xF2, 0xF2, 0xF7);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xF2, 0xF2, 0xF7);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_HAIRLINE);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xE8, 0xE8, 0xEE);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xE8, 0xE8, 0xEE);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xD1, 0xD1, 0xD6));
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0xDC, 0xDC, 0xE4);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
-    visuals.selection.bg_fill = COL_SELECTION;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.hyperlink_color = COL_ACCENT;
-    ctx.set_visuals(visuals);
-}
-
-fn paint_hairline_h(ui: &mut egui::Ui) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), egui::Sense::hover());
-    ui.painter().line_segment(
-        [rect.left_center(), rect.right_center()],
-        Stroke::new(1.0_f32, COL_HAIRLINE),
-    );
-}
-
-fn sidebar_section_header(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(label)
-                .size(11.0)
-                .strong()
-                .color(COL_TEXT_MUTED),
-        );
-    });
-    ui.add_space(3.0);
-}
-
-fn tag_dot_color(name: &str, idx: usize) -> Color32 {
-    let low = name.to_lowercase();
-    if low.contains("review") || low.contains("99.") {
-        Color32::from_rgb(0xFF, 0x3B, 0x30) // Red
-    } else if low.contains("development") || low.contains("04.") {
-        Color32::from_rgb(0xFF, 0x95, 0x00) // Orange
-    } else if low.contains("cluster") || low.contains("05.") {
-        Color32::from_rgb(0xFF, 0xCC, 0x00) // Yellow
-    } else if low.contains("personal") || low.contains("03.") {
-        Color32::from_rgb(0x34, 0xC7, 0x59) // Green
-    } else if low.contains("thundersoft") || low.contains("01.") {
-        Color32::from_rgb(0x00, 0x7A, 0xFF) // Blue
-    } else if low.contains("yonlab") || low.contains("02.") {
-        Color32::from_rgb(0xAF, 0x52, 0xDE) // Purple
-    } else {
-        const PALETTE: [Color32; 7] = [
-            Color32::from_rgb(0x00, 0x7A, 0xFF),
-            Color32::from_rgb(0xAF, 0x52, 0xDE),
-            Color32::from_rgb(0x34, 0xC7, 0x59),
-            Color32::from_rgb(0xFF, 0x95, 0x00),
-            Color32::from_rgb(0xFF, 0xCC, 0x00),
-            Color32::from_rgb(0xFF, 0x3B, 0x30),
-            Color32::from_rgb(0x8E, 0x8E, 0x93),
-        ];
-        PALETTE[idx % PALETTE.len()]
-    }
-}
-
-fn sidebar_row(
-    ui: &mut egui::Ui,
-    icon: SidebarIconKind,
-    label: &str,
-    count: Option<usize>,
-    active: bool,
-) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 28.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let painter = ui.painter().with_clip_rect(rect);
-
-    if active {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(10),
-            Color32::from_rgb(0xE6, 0xE6, 0xEB),
-        );
-    } else if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(10),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 9),
-        );
-    }
-
-    draw_sidebar_icon(
-        &painter,
-        Pos2::new(rect.left() + 15.0, rect.center().y),
-        icon,
-        COL_SIDEBAR_ICON,
-    );
-
-    let max_chars = if count.is_some() { 14 } else { 18 };
-    painter.text(
-        Pos2::new(rect.left() + 30.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        truncate_chars(label, max_chars),
-        egui::FontId::proportional(12.5),
-        COL_TEXT_PRIMARY,
-    );
-
-    if let Some(c) = count {
-        painter.text(
-            Pos2::new(rect.right() - 8.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            c.to_string(),
-            egui::FontId::proportional(10.5),
-            COL_TEXT_MUTED,
-        );
-    }
-    resp
-}
-
-fn sidebar_tag_row(
-    ui: &mut egui::Ui,
-    dot_color: Color32,
-    label: &str,
-    count: Option<usize>,
-    active: bool,
-) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 27.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let painter = ui.painter().with_clip_rect(rect);
-
-    if active {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(10),
-            Color32::from_rgb(0xE6, 0xE6, 0xEB),
-        );
-    } else if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(10),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 9),
-        );
-    }
-
-    // Authentic macOS Finder colored circular tag dot
-    painter.circle_filled(Pos2::new(rect.left() + 15.0, rect.center().y), 5.0, dot_color);
-
-    let max_chars = if count.is_some() { 17 } else { 20 };
-    painter.text(
-        Pos2::new(rect.left() + 30.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        truncate_chars(label, max_chars),
-        egui::FontId::proportional(12.5),
-        COL_TEXT_PRIMARY,
-    );
-
-    if let Some(c) = count {
-        painter.text(
-            Pos2::new(rect.right() - 8.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            c.to_string(),
-            egui::FontId::proportional(10.5),
-            COL_TEXT_MUTED,
-        );
-    }
-    resp
-}
-
-fn glass_pill_frame() -> egui::Frame {
-    egui::Frame::NONE
-        .fill(Color32::from_rgb(0xFB, 0xFB, 0xFD))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)))
-        .corner_radius(CornerRadius::same(16))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 1],
-            blur: 6,
-            spread: 0,
-            color: Color32::from_black_alpha(12),
-        })
-}
-
-fn nav_pill_capsule(ui: &mut egui::Ui, can_back: bool, can_fwd: bool) -> (bool, bool) {
-    let mut go_back = false;
-    let mut go_fwd = false;
-    ui.allocate_ui_with_layout(
-        Vec2::new(66.0, 32.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            glass_pill_frame()
-                .inner_margin(egui::Margin::symmetric(4, 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let (r1, resp1) = ui.allocate_exact_size(
-                            Vec2::new(28.0, 26.0),
-                            if can_back {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        if can_back && resp1.hovered() {
-                            ui.painter().rect_filled(
-                                r1,
-                                CornerRadius::same(12),
-                                Color32::from_rgba_unmultiplied(0, 0, 0, 12),
-                            );
-                        }
-                        draw_toolbar_icon(
-                            ui.painter(),
-                            r1.center(),
-                            ToolbarIconKind::ChevronLeft,
-                            if can_back {
-                                COL_TEXT_PRIMARY
-                            } else {
-                                Color32::from_rgb(0xC7, 0xC7, 0xCC)
-                            },
-                        );
-                        if resp1.on_hover_text("Back").clicked() {
-                            go_back = true;
-                        }
-
-                        let (r2, resp2) = ui.allocate_exact_size(
-                            Vec2::new(28.0, 26.0),
-                            if can_fwd {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        if can_fwd && resp2.hovered() {
-                            ui.painter().rect_filled(
-                                r2,
-                                CornerRadius::same(12),
-                                Color32::from_rgba_unmultiplied(0, 0, 0, 12),
-                            );
-                        }
-                        draw_toolbar_icon(
-                            ui.painter(),
-                            r2.center(),
-                            ToolbarIconKind::ChevronRight,
-                            if can_fwd {
-                                COL_TEXT_PRIMARY
-                            } else {
-                                Color32::from_rgb(0xC7, 0xC7, 0xCC)
-                            },
-                        );
-                        if resp2.on_hover_text("Forward").clicked() {
-                            go_fwd = true;
-                        }
-                    });
-                });
-        },
-    );
-    (go_back, go_fwd)
-}
-
-fn floating_circle_icon_btn(
-    ui: &mut egui::Ui,
-    icon: ToolbarIconKind,
-    tooltip: &str,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 32.0), egui::Sense::click());
-    let bg = if resp.hovered() {
-        Color32::from_rgb(0xF2, 0xF2, 0xF7)
-    } else {
-        Color32::from_rgb(0xFB, 0xFB, 0xFD)
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(16), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(16),
-        Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)),
-        egui::StrokeKind::Inside,
-    );
-    draw_toolbar_icon(ui.painter(), rect.center(), icon, COL_SIDEBAR_ICON);
-    resp.on_hover_text(tooltip)
-}
-
-fn view_mode_segmented_control(ui: &mut egui::Ui, mode: &mut ViewMode, t: &Text) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(102.0, 32.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            glass_pill_frame()
-                .inner_margin(egui::Margin::symmetric(4, 3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (m, icon, tip) in [
-                            (ViewMode::Icons, ToolbarIconKind::ViewIcons, t.view_icons()),
-                            (ViewMode::List, ToolbarIconKind::ViewList, t.view_list()),
-                            (
-                                ViewMode::Columns,
-                                ToolbarIconKind::ViewColumns,
-                                t.view_columns(),
-                            ),
-                        ] {
-                            let active = *mode == m;
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(30.0, 24.0), egui::Sense::click());
-                            if active {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    CornerRadius::same(12),
-                                    Color32::from_rgb(0xE8, 0xE8, 0xEE),
-                                );
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    CornerRadius::same(12),
-                                    Color32::from_rgba_unmultiplied(0, 0, 0, 10),
-                                );
-                            }
-                            let col = if active {
-                                COL_TEXT_PRIMARY
-                            } else {
-                                COL_TEXT_SECONDARY
-                            };
-                            draw_toolbar_icon(ui.painter(), rect.center(), icon, col);
-                            if resp.on_hover_text(tip).clicked() {
-                                *mode = m;
-                            }
-                        }
-                    });
-                });
-        },
-    );
-}
-
-fn rag_search_circle_or_pill(
-    ui: &mut egui::Ui,
-    current_query: &str,
-    placeholder: &str,
-) -> egui::Response {
-    if current_query.trim().is_empty() {
-        // Authentic macOS Tahoe Finder circular floating search icon button (⌘K opens RAG popover)
-        floating_circle_icon_btn(ui, ToolbarIconKind::Search, placeholder)
-    } else {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(160.0, 32.0), egui::Sense::click());
-        let painter = ui.painter().with_clip_rect(rect);
-        let bg = if resp.hovered() {
-            Color32::from_rgb(0xF2, 0xF2, 0xF7)
+    fn show_rag_popover(&self, anchor_field: &NSSearchField) {
+        let mtm = MainThreadMarker::from(self);
+        let existing_pop = self.ivars().state.borrow().rag_popover.clone();
+        let pop = if let Some(existing) = existing_pop {
+            existing
         } else {
-            Color32::from_rgb(0xFB, 0xFB, 0xFD)
-        };
-        painter.rect_filled(rect, CornerRadius::same(16), bg);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(16),
-            Stroke::new(1.0_f32, Color32::from_rgb(0xE6, 0xE6, 0xEC)),
-            egui::StrokeKind::Inside,
-        );
-        draw_toolbar_icon(
-            &painter,
-            Pos2::new(rect.left() + 16.0, rect.center().y),
-            ToolbarIconKind::Search,
-            COL_SIDEBAR_ICON,
-        );
-        painter.text(
-            Pos2::new(rect.left() + 28.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            truncate_chars(current_query, 14),
-            egui::FontId::proportional(12.0),
-            COL_TEXT_PRIMARY,
-        );
-        resp.on_hover_text(placeholder)
-    }
-}
+            let p = NSPopover::init(NSPopover::alloc(mtm));
+            p.setBehavior(NSPopoverBehavior::Transient);
+            p.setContentSize(NSSize::new(450.0, 340.0));
 
-fn finder_column_row(
-    ui: &mut egui::Ui,
-    entry: &FsEntry,
-    selected: bool,
-    focused_column: bool,
-) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 24.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let painter = ui.painter().with_clip_rect(rect);
-
-    let active_blue = selected && focused_column;
-    if active_blue {
-        painter.rect_filled(rect, CornerRadius::same(6), COL_SELECTION);
-    } else if selected {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(6),
-            Color32::from_rgb(0xEB, 0xEB, 0xF0),
-        );
-    } else if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 8),
-        );
-    }
-
-    let icon_rect = if entry.is_dir {
-        Rect::from_center_size(
-            Pos2::new(rect.left() + 14.0, rect.center().y),
-            Vec2::new(16.0, 13.0),
-        )
-    } else {
-        Rect::from_center_size(
-            Pos2::new(rect.left() + 14.0, rect.center().y),
-            Vec2::new(13.0, 15.0),
-        )
-    };
-    if entry.is_dir {
-        draw_macos_folder(&painter, icon_rect, entry.is_git_project, entry.is_virtual_dir);
-    } else {
-        draw_macos_file(&painter, icon_rect, &entry.extension);
-    }
-
-    let text_col = if active_blue {
-        Color32::WHITE
-    } else {
-        COL_TEXT_PRIMARY
-    };
-    painter.text(
-        Pos2::new(rect.left() + 27.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        middle_ellipsis(&entry.name, 22),
-        egui::FontId::proportional(12.5),
-        text_col,
-    );
-
-    if entry.is_dir {
-        draw_toolbar_icon(
-            &painter,
-            Pos2::new(rect.right() - 8.0, rect.center().y),
-            ToolbarIconKind::SmallChevronRight,
-            if active_blue {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(0xB8, 0xB8, 0xC0)
-            },
-        );
-    }
-    resp
-}
-
-fn middle_ellipsis(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max_chars {
-        return s.to_string();
-    }
-    if max_chars <= 5 {
-        return truncate_chars(s, max_chars);
-    }
-    let keep_left = (max_chars - 1) * 55 / 100;
-    let keep_right = max_chars - 1 - keep_left;
-    let left: String = chars[..keep_left].iter().collect();
-    let right: String = chars[chars.len() - keep_right..].iter().collect();
-    format!("{left}…{right}")
-}
-
-fn inspector_kv(ui: &mut egui::Ui, key: &str, val: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(key).size(11.0).color(COL_TEXT_MUTED));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(truncate_chars(val, 26))
-                    .size(11.0)
-                    .color(COL_TEXT_PRIMARY),
+            let vc = NSViewController::init(NSViewController::alloc(mtm));
+            let root = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(450.0, 340.0)),
             );
+
+            let ans = NSTextField::wrappingLabelWithString(&ns_string("Searching local files…"), mtm);
+            ans.setFont(Some(&NSFont::systemFontOfSize(12.5)));
+            ans.setFrame(CGRect::new(
+                CGPoint::new(14.0, 240.0),
+                CGSize::new(422.0, 86.0),
+            ));
+            root.addSubview(&ans);
+
+            let scroll = NSScrollView::initWithFrame(
+                NSScrollView::alloc(mtm),
+                CGRect::new(CGPoint::new(10.0, 10.0), CGSize::new(430.0, 222.0)),
+            );
+            scroll.setHasVerticalScroller(true);
+            scroll.setAutohidesScrollers(true);
+
+            let tbl = NSTableView::initWithFrame(
+                NSTableView::alloc(mtm),
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(430.0, 222.0)),
+            );
+            tbl.setTag(TAG_RAG_RESULTS);
+            tbl.setHeaderView(None);
+            tbl.setRowHeight(46.0);
+            tbl.setUsesAlternatingRowBackgroundColors(true);
+            let col = NSTableColumn::initWithIdentifier(
+                NSTableColumn::alloc(mtm),
+                &ns_string("rag_cit"),
+            );
+            col.setWidth(415.0);
+            tbl.addTableColumn(&col);
+            unsafe {
+                tbl.setDataSource(Some(ProtocolObject::from_ref(self)));
+                tbl.setDelegate(Some(ProtocolObject::from_ref(self)));
+                tbl.setTarget(Some(self));
+                tbl.setDoubleAction(Some(sel!(onTableDoubleClick:)));
+            }
+            scroll.setDocumentView(Some(&tbl));
+            root.addSubview(&scroll);
+
+            vc.setView(&root);
+            p.setContentViewController(Some(&vc));
+
+            let mut st = self.ivars().state.borrow_mut();
+            st.rag_popover = Some(p.clone());
+            st.rag_answer_label = Some(ans);
+            st.rag_table = Some(tbl);
+            p
+        };
+
+        self.refresh_rag_popover_content();
+        pop.showRelativeToRect_ofView_preferredEdge(
+            anchor_field.bounds(),
+            anchor_field,
+            NSRectEdge::MinY,
+        );
+    }
+
+    fn refresh_rag_popover_content(&self) {
+        let st = self.ivars().state.borrow();
+        let loading = *st.rag_loading.lock().unwrap();
+        if let Some(lbl) = &st.rag_answer_label {
+            if loading {
+                lbl.setStringValue(&ns_string("Searching local indexed files…"));
+            } else if let Some(ref res) = st.rag_result {
+                lbl.setStringValue(&ns_string(&format!(
+                    "{} ({} ms)",
+                    res.answer, res.duration_ms
+                )));
+            }
+        }
+        if let Some(tbl) = &st.rag_table {
+            tbl.reloadData();
+        }
+    }
+
+    fn make_context_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
+        let t = Text::new(self.ivars().state.borrow().settings.language);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_string("Context"));
+        for (title, action) in [
+            (t.open(), sel!(onContextOpen:)),
+            (t.reveal(), sel!(onContextReveal:)),
+        ] {
+            let mi = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns_string(title),
+                    Some(action),
+                    &ns_string(""),
+                )
+            };
+            unsafe { mi.setTarget(Some(self)) };
+            menu.addItem(&mi);
+        }
+        menu
+    }
+
+    fn rebuild_content_view(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let Some(root) = self.ivars().state.borrow().content_container.clone() else {
+            return;
+        };
+
+        // Clear previous child subviews
+        let subs = root.subviews();
+        for i in (0..subs.count()).rev() {
+            subs.objectAtIndex(i).removeFromSuperview();
+        }
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.list_table = None;
+            st.col_tables.clear();
+            st.blueprint_table = None;
+            st.audit_table = None;
+            st.taxonomy_table = None;
+        }
+
+        let mut bounds = root.bounds();
+        if bounds.size.width < 100.0 || bounds.size.height < 100.0 {
+            bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(910.0, 720.0));
+        }
+        let (screen, view_mode, dir_error) = {
+            let st = self.ivars().state.borrow();
+            (st.screen, st.view_mode, st.dir_error.clone())
+        };
+
+        match screen {
+            Screen::Finder => {
+                if let Some(err) = dir_error {
+                    self.build_error_view(mtm, &root, bounds, &err);
+                    return;
+                }
+                match view_mode {
+                    ViewMode::List => self.build_native_list_view(mtm, &root, bounds),
+                    ViewMode::Columns => self.build_native_columns_view(mtm, &root, bounds),
+                    ViewMode::Icons => self.build_native_icons_view(mtm, &root, bounds),
+                }
+            }
+            Screen::Blueprint => self.build_blueprint_view(mtm, &root, bounds),
+            Screen::Settings => self.build_settings_view(mtm, &root, bounds),
+        }
+    }
+
+    fn build_error_view(
+        &self,
+        mtm: MainThreadMarker,
+        root: &NSView,
+        bounds: CGRect,
+        err: &str,
+    ) {
+        let t = Text::new(self.ivars().state.borrow().settings.language);
+        let lbl = NSTextField::wrappingLabelWithString(&ns_string(err), mtm);
+        lbl.setAlignment(NSTextAlignment::Center);
+        lbl.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        lbl.setFrame(CGRect::new(
+            CGPoint::new(40.0, bounds.size.height * 0.52),
+            CGSize::new((bounds.size.width - 80.0).max(200.0), 60.0),
+        ));
+        lbl.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        root.addSubview(&lbl);
+
+        let btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.open_mac_privacy()),
+                Some(self),
+                Some(sel!(onOpenPrivacy:)),
+                mtm,
+            )
+        };
+        btn.setBezelStyle(NSBezelStyle::Push);
+        btn.setFrame(CGRect::new(
+            CGPoint::new((bounds.size.width - 220.0) * 0.5, bounds.size.height * 0.42),
+            CGSize::new(220.0, 32.0),
+        ));
+        root.addSubview(&btn);
+    }
+
+    /// Authentic macOS 26 Finder List View (NSTableViewStyle::Inset + alternating rounded stripes + NSWorkspace icons!)
+    fn build_native_list_view(&self, mtm: MainThreadMarker, root: &NSView, bounds: CGRect) {
+        let t = Text::new(self.ivars().state.borrow().settings.language);
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), bounds);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&NSColor::textBackgroundColor());
+        scroll.setHasVerticalScroller(true);
+        scroll.setHasHorizontalScroller(false);
+        scroll.setAutohidesScrollers(true);
+        scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+
+        let table = NSTableView::initWithFrame(NSTableView::alloc(mtm), bounds);
+        table.setTag(TAG_LIST);
+        table.setStyle(NSTableViewStyle::Inset);
+        table.setUsesAlternatingRowBackgroundColors(true);
+        table.setRowHeight(24.0);
+        table.setAllowsColumnReordering(true);
+        table.setAllowsColumnResizing(true);
+
+        let name_col =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string("name"));
+        name_col.setTitle(&ns_string(t.col_name()));
+        name_col.setWidth(360.0);
+        name_col.setMinWidth(180.0);
+
+        let size_col =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string("size"));
+        size_col.setTitle(&ns_string(t.col_size()));
+        size_col.setWidth(86.0);
+        size_col.setMinWidth(60.0);
+
+        let kind_col =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string("kind"));
+        kind_col.setTitle(&ns_string(t.col_kind()));
+        kind_col.setWidth(148.0);
+        kind_col.setMinWidth(90.0);
+
+        let mod_col =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string("modified"));
+        mod_col.setTitle(&ns_string(t.col_modified()));
+        mod_col.setWidth(178.0);
+        mod_col.setMinWidth(120.0);
+
+        table.addTableColumn(&name_col);
+        table.addTableColumn(&size_col);
+        table.addTableColumn(&kind_col);
+        table.addTableColumn(&mod_col);
+
+        let ctx_menu = self.make_context_menu(mtm);
+        unsafe { table.setMenu(Some(&ctx_menu)) };
+
+        unsafe {
+            table.setDataSource(Some(ProtocolObject::from_ref(self)));
+            table.setDelegate(Some(ProtocolObject::from_ref(self)));
+            table.setTarget(Some(self));
+            table.setDoubleAction(Some(sel!(onTableDoubleClick:)));
+        }
+
+        scroll.setDocumentView(Some(&table));
+        root.addSubview(&scroll);
+
+        self.ivars().state.borrow_mut().list_table = Some(table.clone());
+        table.reloadData();
+    }
+
+    /// Authentic macOS Finder Miller Columns View + Quick Look Inspector
+    fn build_native_columns_view(&self, mtm: MainThreadMarker, root: &NSView, bounds: CGRect) {
+        let (col_count, sel_entry) = {
+            let st = self.ivars().state.borrow();
+            (st.columns.len(), st.selected_entry.clone())
+        };
+        let top_safe = 54.0_f64;
+        let view_h = (bounds.size.height - top_safe).max(200.0);
+        let safe_bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bounds.size.width, view_h));
+
+        let show_ql = sel_entry.as_ref().map(|e| !e.is_virtual_dir).unwrap_or(false);
+        let col_w = 232.0_f64;
+        let ql_w = if show_ql { 280.0 } else { 0.0 };
+        let total_w = (col_count as f64 * col_w + ql_w).max(bounds.size.width);
+
+        let hscroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), safe_bounds);
+        hscroll.setDrawsBackground(true);
+        hscroll.setBackgroundColor(&NSColor::textBackgroundColor());
+        hscroll.setHasHorizontalScroller(true);
+        hscroll.setHasVerticalScroller(false);
+        hscroll.setAutohidesScrollers(true);
+        hscroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+
+        let doc = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(total_w, view_h)),
+        );
+        doc.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+
+        let mut new_tables = Vec::new();
+        for ci in 0..col_count {
+            let x = ci as f64 * col_w;
+            let col_scroll = NSScrollView::initWithFrame(
+                NSScrollView::alloc(mtm),
+                CGRect::new(CGPoint::new(x, 0.0), CGSize::new(col_w - 1.0, view_h)),
+            );
+            col_scroll.setDrawsBackground(true);
+            col_scroll.setBackgroundColor(&NSColor::textBackgroundColor());
+            col_scroll.setHasVerticalScroller(true);
+            col_scroll.setAutohidesScrollers(true);
+            col_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+
+            let tbl = NSTableView::initWithFrame(
+                NSTableView::alloc(mtm),
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(col_w - 1.0, view_h)),
+            );
+            tbl.setTag(TAG_COL_BASE + ci as isize);
+            tbl.setStyle(NSTableViewStyle::Inset);
+            tbl.setHeaderView(None);
+            tbl.setRowHeight(22.0);
+            let col = NSTableColumn::initWithIdentifier(
+                NSTableColumn::alloc(mtm),
+                &ns_string("col_item"),
+            );
+            col.setWidth(col_w - 18.0);
+            tbl.addTableColumn(&col);
+            let ctx_m = self.make_context_menu(mtm);
+            unsafe { tbl.setMenu(Some(&ctx_m)) };
+            unsafe {
+                tbl.setDataSource(Some(ProtocolObject::from_ref(self)));
+                tbl.setDelegate(Some(ProtocolObject::from_ref(self)));
+                tbl.setTarget(Some(self));
+                tbl.setDoubleAction(Some(sel!(onTableDoubleClick:)));
+            }
+            col_scroll.setDocumentView(Some(&tbl));
+            doc.addSubview(&col_scroll);
+
+            // 1px native separator line
+            let sep = NSBox::initWithFrame(
+                NSBox::alloc(mtm),
+                CGRect::new(
+                    CGPoint::new(x + col_w - 1.0, 0.0),
+                    CGSize::new(1.0, view_h),
+                ),
+            );
+            sep.setBoxType(NSBoxType::Separator);
+            sep.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+            doc.addSubview(&sep);
+
+            new_tables.push(tbl);
+        }
+
+        // Quick Look Inspector pane on right
+        if let Some(sel) = sel_entry {
+            if !sel.is_virtual_dir {
+                let t = Text::new(self.ivars().state.borrow().settings.language);
+                let qx = col_count as f64 * col_w;
+                let ql = NSView::initWithFrame(
+                    NSView::alloc(mtm),
+                    CGRect::new(CGPoint::new(qx, 0.0), CGSize::new(ql_w, view_h)),
+                );
+                ql.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+
+                let top_y = view_h - 150.0;
+                let icon_img = if sel.is_image && Path::new(&sel.path).exists() {
+                    NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_string(&sel.path))
+                        .unwrap_or_else(|| macos_entry_icon(&sel, 96.0))
+                } else {
+                    macos_entry_icon(&sel, 96.0)
+                };
+                let iv = make_icon_view(
+                    mtm,
+                    &icon_img,
+                    CGRect::new(CGPoint::new(76.0, top_y.max(220.0)), CGSize::new(128.0, 128.0)),
+                );
+                ql.addSubview(&iv);
+
+                let name_lbl = make_label(mtm, &sel.name, 14.0, true, false);
+                name_lbl.setAlignment(NSTextAlignment::Center);
+                name_lbl.setFrame(CGRect::new(
+                    CGPoint::new(16.0, (top_y - 30.0).max(190.0)),
+                    CGSize::new(248.0, 22.0),
+                ));
+                ql.addSubview(&name_lbl);
+
+                let meta = format!(
+                    "{} · {}\n{}",
+                    sel.kind,
+                    format_bytes(sel.size_bytes),
+                    format_finder_date(&sel.modified_at, self.ivars().state.borrow().settings.language)
+                );
+                let meta_lbl = NSTextField::wrappingLabelWithString(&ns_string(&meta), mtm);
+                meta_lbl.setAlignment(NSTextAlignment::Center);
+                meta_lbl.setFont(Some(&NSFont::systemFontOfSize(11.5)));
+                meta_lbl.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                meta_lbl.setFrame(CGRect::new(
+                    CGPoint::new(16.0, (top_y - 72.0).max(148.0)),
+                    CGSize::new(248.0, 36.0),
+                ));
+                ql.addSubview(&meta_lbl);
+
+                if !sel.text_preview.is_empty() {
+                    let prev = NSTextField::wrappingLabelWithString(&ns_string(&sel.text_preview), mtm);
+                    prev.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+                    prev.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                    prev.setFrame(CGRect::new(
+                        CGPoint::new(18.0, (top_y - 160.0).max(60.0)),
+                        CGSize::new(244.0, 78.0),
+                    ));
+                    ql.addSubview(&prev);
+                }
+
+                let open_btn = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &ns_string(t.open()),
+                        Some(self),
+                        Some(sel!(onContextOpen:)),
+                        mtm,
+                    )
+                };
+                open_btn.setBezelStyle(NSBezelStyle::Push);
+                open_btn.setFrame(CGRect::new(
+                    CGPoint::new(24.0, (top_y - 200.0).max(20.0)),
+                    CGSize::new(108.0, 28.0),
+                ));
+                ql.addSubview(&open_btn);
+
+                let rev_btn = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &ns_string(t.reveal()),
+                        Some(self),
+                        Some(sel!(onContextReveal:)),
+                        mtm,
+                    )
+                };
+                rev_btn.setBezelStyle(NSBezelStyle::Push);
+                rev_btn.setFrame(CGRect::new(
+                    CGPoint::new(142.0, (top_y - 200.0).max(20.0)),
+                    CGSize::new(118.0, 28.0),
+                ));
+                ql.addSubview(&rev_btn);
+
+                doc.addSubview(&ql);
+            }
+        }
+
+        hscroll.setDocumentView(Some(&doc));
+        root.addSubview(&hscroll);
+
+        self.ivars().state.borrow_mut().col_tables = new_tables.clone();
+        for (ci, tbl) in new_tables.iter().enumerate() {
+            tbl.reloadData();
+            let sel_idx = {
+                let st = self.ivars().state.borrow();
+                st.columns.get(ci).and_then(|c| {
+                    let sp = c.selected_path.as_deref()?;
+                    c.entries.iter().position(|e| e.path == sp)
+                })
+            };
+            if let Some(row_i) = sel_idx {
+                let iset = NSIndexSet::indexSetWithIndex(row_i);
+                tbl.selectRowIndexes_byExtendingSelection(&iset, false);
+            }
+        }
+    }
+
+    /// Native macOS Icons Grid View using real NSWorkspace file/folder icons
+    fn build_native_icons_view(&self, mtm: MainThreadMarker, root: &NSView, bounds: CGRect) {
+        let entries = self
+            .ivars()
+            .state
+            .borrow()
+            .columns
+            .first()
+            .map(|c| c.entries.clone())
+            .unwrap_or_default();
+
+        let safe_h = (bounds.size.height - 54.0).max(200.0);
+        let safe_bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bounds.size.width, safe_h));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), safe_bounds);
+        scroll.setDrawsBackground(true);
+        scroll.setBackgroundColor(&NSColor::textBackgroundColor());
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+
+        let cell_w = 116.0_f64;
+        let cell_h = 104.0_f64;
+        let cols = ((bounds.size.width - 32.0) / cell_w).floor().max(2.0) as usize;
+        let rows = (entries.len() + cols - 1) / cols.max(1);
+        let doc_h = (rows as f64 * cell_h + 40.0).max(safe_h);
+
+        let doc = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bounds.size.width, doc_h)),
+        );
+        doc.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+
+        for (i, entry) in entries.iter().enumerate() {
+            let r = i / cols;
+            let c = i % cols;
+            let x = 16.0 + c as f64 * cell_w;
+            let y = doc_h - 24.0 - (r + 1) as f64 * cell_h;
+
+            let icon = macos_entry_icon(entry, 56.0);
+            let btn = unsafe {
+                NSButton::buttonWithTitle_image_target_action(
+                    &ns_string(""),
+                    &icon,
+                    Some(self),
+                    Some(sel!(onIconItemClick:)),
+                    mtm,
+                )
+            };
+            btn.setBordered(false);
+            btn.setTag(i as isize);
+            btn.setFrame(CGRect::new(
+                CGPoint::new(x + 24.0, y + 34.0),
+                CGSize::new(64.0, 60.0),
+            ));
+            doc.addSubview(&btn);
+
+            let lbl = make_label(mtm, &entry.name, 11.5, false, false);
+            lbl.setAlignment(NSTextAlignment::Center);
+            lbl.setFrame(CGRect::new(
+                CGPoint::new(x + 4.0, y + 10.0),
+                CGSize::new(cell_w - 8.0, 20.0),
+            ));
+            doc.addSubview(&lbl);
+        }
+
+        scroll.setDocumentView(Some(&doc));
+        root.addSubview(&scroll);
+    }
+
+    /// Native AI Folder Structure Table View (Blueprint)
+    fn build_blueprint_view(&self, mtm: MainThreadMarker, root: &NSView, bounds: CGRect) {
+        let (t, evo_banner) = {
+            let st = self.ivars().state.borrow();
+            let banner = st
+                .evolution_runs
+                .first()
+                .map(|r| format!("AI Auto-Evolution Gen {} · {}", r.generation, r.summary))
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} files · {} AI folders",
+                        st.virtual_tree.total_files, st.virtual_tree.total_folders
+                    )
+                });
+            (Text::new(st.settings.language), banner)
+        };
+
+        let top_safe = 56.0;
+        let header_h = 84.0;
+        let top_y = (bounds.size.height - top_safe - header_h).max(200.0);
+
+        let sub = make_label(mtm, &evo_banner, 12.5, false, true);
+        sub.setFrame(CGRect::new(
+            CGPoint::new(18.0, top_y + 46.0),
+            CGSize::new((bounds.size.width - 280.0).max(200.0), 20.0),
+        ));
+        sub.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        root.addSubview(&sub);
+
+        let evo_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.evolve_now()),
+                Some(self),
+                Some(sel!(onEvolve:)),
+                mtm,
+            )
+        };
+        evo_btn.setBezelStyle(NSBezelStyle::Push);
+        evo_btn.setFrame(CGRect::new(
+            CGPoint::new(bounds.size.width - 122.0, top_y + 42.0),
+            CGSize::new(106.0, 28.0),
+        ));
+        evo_btn.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        root.addSubview(&evo_btn);
+
+        let md_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.copy_markdown()),
+                Some(self),
+                Some(sel!(onCopyMarkdown:)),
+                mtm,
+            )
+        };
+        md_btn.setBezelStyle(NSBezelStyle::Push);
+        md_btn.setFrame(CGRect::new(
+            CGPoint::new(bounds.size.width - 246.0, top_y + 42.0),
+            CGSize::new(118.0, 28.0),
+        ));
+        md_btn.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        root.addSubview(&md_btn);
+
+        // Inline Rename bar
+        let ren_tf = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            CGRect::new(CGPoint::new(18.0, top_y + 10.0), CGSize::new(280.0, 24.0)),
+        );
+        ren_tf.setPlaceholderString(Some(&ns_string("New AI folder path for selected row…")));
+        ren_tf.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        root.addSubview(&ren_tf);
+
+        let ren_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.rename()),
+                Some(self),
+                Some(sel!(onRenameFolder:)),
+                mtm,
+            )
+        };
+        ren_btn.setBezelStyle(NSBezelStyle::Push);
+        ren_btn.setFrame(CGRect::new(
+            CGPoint::new(306.0, top_y + 8.0),
+            CGSize::new(92.0, 28.0),
+        ));
+        ren_btn.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        root.addSubview(&ren_btn);
+
+        let scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bounds.size.width, top_y)),
+        );
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+
+        let tbl = NSTableView::initWithFrame(
+            NSTableView::alloc(mtm),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bounds.size.width, top_y)),
+        );
+        tbl.setTag(TAG_BLUEPRINT);
+        tbl.setStyle(NSTableViewStyle::Inset);
+        tbl.setUsesAlternatingRowBackgroundColors(true);
+        tbl.setRowHeight(26.0);
+
+        for (id, title, w) in [
+            ("project", t.th_project(), 130.0),
+            ("path", t.th_path(), 260.0),
+            ("files", t.th_files(), 64.0),
+            ("cohesion", t.th_cohesion(), 80.0),
+            ("rationale", t.th_rationale(), 260.0),
+        ] {
+            let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string(id));
+            col.setTitle(&ns_string(title));
+            col.setWidth(w);
+            tbl.addTableColumn(&col);
+        }
+
+        unsafe {
+            tbl.setDataSource(Some(ProtocolObject::from_ref(self)));
+            tbl.setDelegate(Some(ProtocolObject::from_ref(self)));
+            tbl.setTarget(Some(self));
+            tbl.setDoubleAction(Some(sel!(onTableDoubleClick:)));
+        }
+        scroll.setDocumentView(Some(&tbl));
+        root.addSubview(&scroll);
+
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.blueprint_table = Some(tbl.clone());
+            st.rename_input = Some(ren_tf);
+        }
+        tbl.reloadData();
+    }
+
+    /// Native 4-Tab Settings & Tuning View (NSTabView + NSSlider + NSSegmentedControl + Audit Table)
+    fn build_settings_view(&self, mtm: MainThreadMarker, root: &NSView, bounds: CGRect) {
+        let draft = self.ivars().state.borrow().draft.clone();
+        let t = Text::new(self.ivars().state.borrow().settings.language);
+
+        // Bottom Save bar
+        let bar_h = 48.0;
+        let save_resync = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.save_resync()),
+                Some(self),
+                Some(sel!(onSaveResync:)),
+                mtm,
+            )
+        };
+        save_resync.setBezelStyle(NSBezelStyle::Push);
+        save_resync.setKeyEquivalent(&ns_string("\r"));
+        save_resync.setFrame(CGRect::new(
+            CGPoint::new(bounds.size.width - 166.0, 10.0),
+            CGSize::new(148.0, 28.0),
+        ));
+        save_resync.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+        root.addSubview(&save_resync);
+
+        let save_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.save_settings()),
+                Some(self),
+                Some(sel!(onSaveSettings:)),
+                mtm,
+            )
+        };
+        save_btn.setBezelStyle(NSBezelStyle::Push);
+        save_btn.setFrame(CGRect::new(
+            CGPoint::new(bounds.size.width - 294.0, 10.0),
+            CGSize::new(120.0, 28.0),
+        ));
+        save_btn.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+        root.addSubview(&save_btn);
+
+        // Native macOS NSTabView (respects 54px macOS 26 Unified Toolbar safe area!)
+        let top_safe = 56.0;
+        let tab_rect = CGRect::new(
+            CGPoint::new(16.0, bar_h),
+            CGSize::new(
+                (bounds.size.width - 32.0).max(400.0),
+                (bounds.size.height - bar_h - top_safe - 10.0).max(300.0),
+            ),
+        );
+        let tab_view = NSTabView::initWithFrame(NSTabView::alloc(mtm), tab_rect);
+        tab_view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let inner = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(tab_rect.size.width - 20.0, tab_rect.size.height - 44.0),
+        );
+
+        // ---- TAB 1: Folders & File Count Audit ----
+        let tab1 = unsafe { NSTabViewItem::initWithIdentifier(NSTabViewItem::alloc(), None) };
+        tab1.setLabel(&ns_string(t.tab_audit()));
+        let v1 = NSView::initWithFrame(NSView::alloc(mtm), inner);
+        let top1 = inner.size.height - 42.0;
+
+        let summary_lbl = make_label(mtm, "Auditing disk counts vs Smart Finder DB…", 12.5, false, true);
+        summary_lbl.setFrame(CGRect::new(
+            CGPoint::new(12.0, top1 + 10.0),
+            CGSize::new(420.0, 20.0),
+        ));
+        summary_lbl.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        v1.addSubview(&summary_lbl);
+
+        let recheck_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.recheck_counts()),
+                Some(self),
+                Some(sel!(onRecheckAudit:)),
+                mtm,
+            )
+        };
+        recheck_btn.setBezelStyle(NSBezelStyle::Push);
+        recheck_btn.setFrame(CGRect::new(
+            CGPoint::new(inner.size.width - 134.0, top1 + 6.0),
+            CGSize::new(122.0, 28.0),
+        ));
+        recheck_btn.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        v1.addSubview(&recheck_btn);
+
+        let add_f_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.add_folder()),
+                Some(self),
+                Some(sel!(onAddFolder:)),
+                mtm,
+            )
+        };
+        add_f_btn.setBezelStyle(NSBezelStyle::Push);
+        add_f_btn.setFrame(CGRect::new(
+            CGPoint::new(inner.size.width - 246.0, top1 + 6.0),
+            CGSize::new(104.0, 28.0),
+        ));
+        add_f_btn.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        v1.addSubview(&add_f_btn);
+
+        let priv_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string(t.open_mac_privacy()),
+                Some(self),
+                Some(sel!(onOpenPrivacy:)),
+                mtm,
+            )
+        };
+        priv_btn.setBezelStyle(NSBezelStyle::Push);
+        priv_btn.setFrame(CGRect::new(CGPoint::new(12.0, 8.0), CGSize::new(220.0, 28.0)));
+        v1.addSubview(&priv_btn);
+
+        let audit_scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            CGRect::new(
+                CGPoint::new(8.0, 44.0),
+                CGSize::new(inner.size.width - 16.0, (top1 - 48.0).max(120.0)),
+            ),
+        );
+        audit_scroll.setHasVerticalScroller(true);
+        audit_scroll.setAutohidesScrollers(true);
+        audit_scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let audit_tbl = NSTableView::initWithFrame(
+            NSTableView::alloc(mtm),
+            CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new(inner.size.width - 16.0, (top1 - 48.0).max(120.0)),
+            ),
+        );
+        audit_tbl.setTag(TAG_AUDIT);
+        audit_tbl.setStyle(NSTableViewStyle::Inset);
+        audit_tbl.setUsesAlternatingRowBackgroundColors(true);
+        audit_tbl.setRowHeight(24.0);
+        for (id, title, w) in [
+            ("folder", "Folder", 160.0),
+            ("top", "Disk (Top)", 90.0),
+            ("total", "Disk (Total)", 100.0),
+            ("git", "Git", 60.0),
+            ("db", "In DB", 80.0),
+            ("status", "Status", 160.0),
+        ] {
+            let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string(id));
+            col.setTitle(&ns_string(title));
+            col.setWidth(w);
+            audit_tbl.addTableColumn(&col);
+        }
+        unsafe {
+            audit_tbl.setDataSource(Some(ProtocolObject::from_ref(self)));
+            audit_tbl.setDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        audit_scroll.setDocumentView(Some(&audit_tbl));
+        v1.addSubview(&audit_scroll);
+        tab1.setView(Some(&v1));
+        tab_view.addTabViewItem(&tab1);
+
+        // ---- TAB 2: AI & Clustering Tuning ----
+        let tab2 = unsafe { NSTabViewItem::initWithIdentifier(NSTabViewItem::alloc(), None) };
+        tab2.setLabel(&ns_string(t.tab_tuning()));
+        let v2 = NSView::initWithFrame(NSView::alloc(mtm), inner);
+        let mut y = inner.size.height - 44.0;
+
+        let l1 = make_label(mtm, t.max_files_label(), 13.0, false, false);
+        l1.setFrame(CGRect::new(CGPoint::new(20.0, y), CGSize::new(210.0, 20.0)));
+        v2.addSubview(&l1);
+        let s1 = unsafe {
+            NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                draft.max_indexed_files as f64,
+                500.0,
+                20_000.0,
+                Some(self),
+                Some(sel!(onMaxFilesSlider:)),
+                mtm,
+            )
+        };
+        s1.setFrame(CGRect::new(CGPoint::new(240.0, y), CGSize::new(240.0, 20.0)));
+        v2.addSubview(&s1);
+        let v1_lbl = make_label(mtm, &format!("{}", draft.max_indexed_files), 12.5, true, false);
+        v1_lbl.setFrame(CGRect::new(CGPoint::new(492.0, y), CGSize::new(80.0, 20.0)));
+        v2.addSubview(&v1_lbl);
+        y -= 40.0;
+
+        let l2 = make_label(mtm, t.auto_threshold_label(), 13.0, false, false);
+        l2.setFrame(CGRect::new(CGPoint::new(20.0, y), CGSize::new(210.0, 20.0)));
+        v2.addSubview(&l2);
+        let s2 = unsafe {
+            NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                draft.auto_threshold as f64,
+                50.0,
+                95.0,
+                Some(self),
+                Some(sel!(onThresholdSlider:)),
+                mtm,
+            )
+        };
+        s2.setFrame(CGRect::new(CGPoint::new(240.0, y), CGSize::new(240.0, 20.0)));
+        v2.addSubview(&s2);
+        let v2_lbl = make_label(mtm, &format!("{:.0}", draft.auto_threshold), 12.5, true, false);
+        v2_lbl.setFrame(CGRect::new(CGPoint::new(492.0, y), CGSize::new(80.0, 20.0)));
+        v2.addSubview(&v2_lbl);
+        y -= 40.0;
+
+        let l3 = make_label(mtm, t.evo_interval_label(), 13.0, false, false);
+        l3.setFrame(CGRect::new(CGPoint::new(20.0, y), CGSize::new(210.0, 20.0)));
+        v2.addSubview(&l3);
+        let s3 = unsafe {
+            NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                draft.evolution_interval_minutes as f64,
+                0.0,
+                60.0,
+                Some(self),
+                Some(sel!(onEvoIntervalSlider:)),
+                mtm,
+            )
+        };
+        s3.setFrame(CGRect::new(CGPoint::new(240.0, y), CGSize::new(240.0, 20.0)));
+        v2.addSubview(&s3);
+        let v3_lbl = make_label(
+            mtm,
+            &format!("{} min", draft.evolution_interval_minutes),
+            12.5,
+            true,
+            false,
+        );
+        v3_lbl.setFrame(CGRect::new(CGPoint::new(492.0, y), CGSize::new(80.0, 20.0)));
+        v2.addSubview(&v3_lbl);
+        y -= 44.0;
+
+        let l4 = make_label(mtm, t.granularity_label(), 13.0, false, false);
+        l4.setFrame(CGRect::new(CGPoint::new(20.0, y), CGSize::new(210.0, 22.0)));
+        v2.addSubview(&l4);
+        let glbls = NSArray::from_retained_slice(&[
+            ns_string("Compact"),
+            ns_string("Balanced"),
+            ns_string("Detailed"),
+        ]);
+        let gseg = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &glbls,
+                NSSegmentSwitchTracking::SelectOne,
+                Some(self),
+                Some(sel!(onGranularityChanged:)),
+                mtm,
+            )
+        };
+        gseg.setSelectedSegment(match draft.cluster_granularity {
+            ClusterGranularity::Compact => 0,
+            ClusterGranularity::Balanced => 1,
+            ClusterGranularity::Detailed => 2,
         });
-    });
-}
+        gseg.setFrame(CGRect::new(CGPoint::new(240.0, y), CGSize::new(260.0, 26.0)));
+        v2.addSubview(&gseg);
+        y -= 44.0;
 
-fn white_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, COL_HAIRLINE))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, add_contents);
-}
-
-fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).color(Color32::WHITE).size(12.0))
-            .fill(COL_ACCENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(7)),
-    )
-}
-
-fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).color(COL_TEXT_PRIMARY).size(12.0))
-            .fill(Color32::WHITE)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD5, 0xD5, 0xDC)))
-            .corner_radius(CornerRadius::same(7)),
-    )
-}
-
-fn secondary_small_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).color(COL_TEXT_PRIMARY).size(11.0))
-            .fill(Color32::WHITE)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD5, 0xD5, 0xDC)))
-            .corner_radius(CornerRadius::same(5)),
-    )
-}
-
-fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, val_color: Color32) {
-    egui::Frame::NONE
-        .fill(COL_ROW_ALT)
-        .stroke(Stroke::new(1.0_f32, COL_HAIRLINE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_min_width(136.0);
-            ui.label(RichText::new(label).size(11.0).color(COL_TEXT_MUTED));
-            ui.label(RichText::new(value).size(18.0).strong().color(val_color));
+        let git_cb = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns_string(t.group_git_label()),
+                Some(self),
+                Some(sel!(onToggleCheck:)),
+                mtm,
+            )
+        };
+        git_cb.setTag(1);
+        git_cb.setState(if draft.group_git_projects {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
         });
-}
+        git_cb.setFrame(CGRect::new(CGPoint::new(20.0, y), CGSize::new(560.0, 24.0)));
+        v2.addSubview(&git_cb);
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
+        tab2.setView(Some(&v2));
+        tab_view.addTabViewItem(&tab2);
+
+        // ---- TAB 3: Project Folders Taxonomy ----
+        let tab3 = unsafe { NSTabViewItem::initWithIdentifier(NSTabViewItem::alloc(), None) };
+        tab3.setLabel(&ns_string(t.tab_taxonomy()));
+        let v3 = NSView::initWithFrame(NSView::alloc(mtm), inner);
+
+        let tax_scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            CGRect::new(
+                CGPoint::new(8.0, 48.0),
+                CGSize::new(inner.size.width - 16.0, (inner.size.height - 56.0).max(140.0)),
+            ),
+        );
+        tax_scroll.setHasVerticalScroller(true);
+        tax_scroll.setAutohidesScrollers(true);
+        tax_scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let tax_tbl = NSTableView::initWithFrame(
+            NSTableView::alloc(mtm),
+            CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new(inner.size.width - 16.0, (inner.size.height - 56.0).max(140.0)),
+            ),
+        );
+        tax_tbl.setTag(TAG_TAXONOMY);
+        tax_tbl.setStyle(NSTableViewStyle::Inset);
+        tax_tbl.setUsesAlternatingRowBackgroundColors(true);
+        tax_tbl.setRowHeight(24.0);
+        for (id, title, w) in [("folder", "Project Folder", 220.0), ("keywords", "Keywords", 420.0)] {
+            let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns_string(id));
+            col.setTitle(&ns_string(title));
+            col.setWidth(w);
+            tax_tbl.addTableColumn(&col);
+        }
+        unsafe {
+            tax_tbl.setDataSource(Some(ProtocolObject::from_ref(self)));
+            tax_tbl.setDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        tax_scroll.setDocumentView(Some(&tax_tbl));
+        v3.addSubview(&tax_scroll);
+
+        let cf_in = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            CGRect::new(CGPoint::new(10.0, 12.0), CGSize::new(200.0, 24.0)),
+        );
+        cf_in.setPlaceholderString(Some(&ns_string("05. Research/Papers")));
+        v3.addSubview(&cf_in);
+
+        let kw_in = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            CGRect::new(CGPoint::new(218.0, 12.0), CGSize::new(240.0, 24.0)),
+        );
+        kw_in.setPlaceholderString(Some(&ns_string("arxiv, paper, benchmark")));
+        v3.addSubview(&kw_in);
+
+        let add_cat = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string("+ Add"),
+                Some(self),
+                Some(sel!(onAddCategory:)),
+                mtm,
+            )
+        };
+        add_cat.setBezelStyle(NSBezelStyle::Push);
+        add_cat.setFrame(CGRect::new(CGPoint::new(466.0, 10.0), CGSize::new(76.0, 28.0)));
+        v3.addSubview(&add_cat);
+
+        let rem_cat = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns_string("Remove Selected"),
+                Some(self),
+                Some(sel!(onRemoveCategory:)),
+                mtm,
+            )
+        };
+        rem_cat.setBezelStyle(NSBezelStyle::Push);
+        rem_cat.setFrame(CGRect::new(CGPoint::new(548.0, 10.0), CGSize::new(132.0, 28.0)));
+        v3.addSubview(&rem_cat);
+
+        tab3.setView(Some(&v3));
+        tab_view.addTabViewItem(&tab3);
+
+        // ---- TAB 4: General · Models · Safety ----
+        let tab4 = unsafe { NSTabViewItem::initWithIdentifier(NSTabViewItem::alloc(), None) };
+        tab4.setLabel(&ns_string(t.tab_general()));
+        let v4 = NSView::initWithFrame(NSView::alloc(mtm), inner);
+        let mut gy = inner.size.height - 44.0;
+
+        let lang_l = make_label(mtm, t.language_label(), 13.0, true, false);
+        lang_l.setFrame(CGRect::new(CGPoint::new(20.0, gy), CGSize::new(180.0, 22.0)));
+        v4.addSubview(&lang_l);
+        let llbls = NSArray::from_retained_slice(&[ns_string("English (Default)"), ns_string("한국어")]);
+        let lseg = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &llbls,
+                NSSegmentSwitchTracking::SelectOne,
+                Some(self),
+                Some(sel!(onLanguageChanged:)),
+                mtm,
+            )
+        };
+        lseg.setSelectedSegment(if draft.language == AppLanguage::Ko { 1 } else { 0 });
+        lseg.setFrame(CGRect::new(CGPoint::new(210.0, gy), CGSize::new(230.0, 26.0)));
+        v4.addSubview(&lseg);
+        gy -= 48.0;
+
+        let url_l = make_label(mtm, "Ollama URL (Local / Tailscale):", 12.5, false, false);
+        url_l.setFrame(CGRect::new(CGPoint::new(20.0, gy), CGSize::new(210.0, 22.0)));
+        v4.addSubview(&url_l);
+        let url_tf = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            CGRect::new(CGPoint::new(236.0, gy), CGSize::new(280.0, 24.0)),
+        );
+        url_tf.setStringValue(&ns_string(&draft.ai.ollama_base_url));
+        v4.addSubview(&url_tf);
+        gy -= 36.0;
+
+        let mod_l = make_label(mtm, "Ollama Model:", 12.5, false, false);
+        mod_l.setFrame(CGRect::new(CGPoint::new(20.0, gy), CGSize::new(210.0, 22.0)));
+        v4.addSubview(&mod_l);
+        let mod_tf = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            CGRect::new(CGPoint::new(236.0, gy), CGSize::new(220.0, 24.0)),
+        );
+        mod_tf.setStringValue(&ns_string(&draft.ai.llm_model));
+        v4.addSubview(&mod_tf);
+        gy -= 46.0;
+
+        for (tag, title, checked) in [
+            (2, "Exclude .env, private keys, tokens, .ssh, .aws", draft.safety.exclude_sensitive_content),
+            (3, "Never move files inside .git repositories", draft.safety.protect_git_repos),
+            (4, "Treat iCloud / OneDrive / Dropbox as read-only", draft.safety.protect_sync_folders),
+            (5, "Allow external non-private AI endpoints (Default: OFF)", draft.safety.allow_external_api),
+        ] {
+            let cb = unsafe {
+                NSButton::checkboxWithTitle_target_action(
+                    &ns_string(title),
+                    Some(self),
+                    Some(sel!(onToggleCheck:)),
+                    mtm,
+                )
+            };
+            cb.setTag(tag);
+            cb.setState(if checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            cb.setFrame(CGRect::new(CGPoint::new(20.0, gy), CGSize::new(520.0, 22.0)));
+            v4.addSubview(&cb);
+            gy -= 30.0;
+        }
+
+        tab4.setView(Some(&v4));
+        tab_view.addTabViewItem(&tab4);
+
+        root.addSubview(&tab_view);
+
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            st.audit_table = Some(audit_tbl.clone());
+            st.audit_summary_label = Some(summary_lbl);
+            st.taxonomy_table = Some(tax_tbl.clone());
+            st.max_files_val_label = Some(v1_lbl);
+            st.threshold_val_label = Some(v2_lbl);
+            st.evo_val_label = Some(v3_lbl);
+            st.new_cat_folder_input = Some(cf_in);
+            st.new_cat_kw_input = Some(kw_in);
+            st.ollama_url_input = Some(url_tf);
+            st.ollama_model_input = Some(mod_tf);
+        }
+
+        audit_tbl.reloadData();
+        tax_tbl.reloadData();
+        let (rep_opt, lbl_opt) = {
+            let st = self.ivars().state.borrow();
+            (st.audit_report.clone(), st.audit_summary_label.clone())
+        };
+        if let (Some(rep), Some(lbl)) = (rep_opt, lbl_opt) {
+            lbl.setStringValue(&ns_string(&format!(
+                "Indexed in DB: {}  ·  In AI Tree: {}  ·  Max Limit: {}",
+                rep.total_db_files, rep.total_virtual_tree_files, rep.max_indexed_files
+            )));
+        }
+    }
+    fn capture_window_snapshot(&self, out_path: &str) {
+        let win_opt = self.ivars().state.borrow().window.clone();
+        let Some(win) = win_opt else {
+            return;
+        };
+        let target_view: Option<Retained<NSView>> = win
+            .contentView()
+            .and_then(|cv| unsafe { cv.superview() }.or(Some(cv)));
+        let Some(view) = target_view else {
+            return;
+        };
+        view.layoutSubtreeIfNeeded();
+        let bounds = view.bounds();
+        if let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) {
+            view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+            let props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+            if let Some(png_data) =
+                unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+            {
+                let _ = std::fs::write(out_path, unsafe { png_data.as_bytes_unchecked() });
+            }
+        }
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
-}
+pub fn run_native_app() {
+    let mtm = MainThreadMarker::new().expect("Smart Finder must launch on the macOS main thread");
+    // Permanently disable macOS crash-restore modal alert ("reopen windows?")
+    let ud = NSUserDefaults::standardUserDefaults();
+    ud.setBool_forKey(true, &ns_string("ApplePersistenceIgnoreState"));
+    ud.setBool_forKey(false, &ns_string("NSQuitAlwaysKeepsWindows"));
 
-fn short_date(iso: &str) -> String {
-    if iso.len() >= 16 {
-        format!("{} {}", &iso[5..10], &iso[11..16])
-    } else {
-        iso.to_string()
-    }
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+    let controller = SmartFinderController::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
+    app.run();
 }

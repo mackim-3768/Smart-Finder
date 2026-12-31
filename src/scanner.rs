@@ -455,7 +455,18 @@ pub fn scan_directory_with_progress(
             continue;
         };
         let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+        // Scan newest-modified entries first so recently downloaded files appear immediately
+        entries.sort_by(|a, b| {
+            let ma = a
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let mb = b
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            mb.cmp(&ma)
+        });
 
         let mut next_dirs = Vec::new();
         for entry in entries {

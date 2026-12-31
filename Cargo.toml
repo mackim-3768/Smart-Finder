@@ -14,10 +14,26 @@ name = "smart-finder"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.31", default-features = true }
-egui = "0.31"
-egui_extras = { version = "0.31", features = ["image"] }
-rfd = "0.15"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSIndexSet", "NSNotification", "NSObject",
+    "NSString", "NSTimer", "NSURL", "NSUserDefaults", "block2",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSBox", "NSButton", "NSButtonCell",
+    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSImage", "NSImageCell",
+    "NSImageRep", "NSImageView", "NSMenu", "NSMenuItem", "NSMenuToolbarItem", "NSOpenPanel",
+    "NSPanel", "NSParagraphStyle", "NSPasteboard", "NSPopover", "NSResponder", "NSSavePanel",
+    "NSScrollView", "NSSearchField", "NSSearchFieldCell", "NSSearchToolbarItem",
+    "NSSegmentedCell", "NSSegmentedControl", "NSSlider", "NSSliderCell", "NSSplitView",
+    "NSSplitViewController", "NSSplitViewItem", "NSTabView", "NSTabViewItem", "NSTableCellView",
+    "NSTableColumn", "NSTableHeaderView", "NSTableRowView", "NSTableView", "NSText",
+    "NSTextField", "NSTextFieldCell", "NSToolbar", "NSToolbarItem",
+    "NSUserInterfaceItemIdentification", "NSView", "NSViewController", "NSWindow", "NSWorkspace",
+    "bitflags", "block2",
+] }
+objc2-core-foundation = "0.3"
+block2 = "0.6"
 rusqlite = { version = "0.34", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

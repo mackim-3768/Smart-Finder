@@ -22,6 +22,12 @@ CHECKSUM_PATH="$RELEASE_DIR/SHA256SUMS.txt"
 
 echo "[1/5] Building Pure Rust release binary..."
 cd "$ROOT_DIR"
+# Link against Xcode's latest macOS SDK (26/27+) when available so macOS 26 Liquid Glass renders natively!
+XCODE_SDK="/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+if [ -d "$XCODE_SDK" ]; then
+  export SDKROOT="$XCODE_SDK"
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
 cargo build --release
 
 BIN_SRC="$ROOT_DIR/target/release/smart-finder"
@@ -68,6 +74,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'PLIST'
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
+  <key>NSQuitAlwaysKeepsWindows</key>
+  <false/>
   <key>NSDesktopFolderUsageDescription</key>
   <string>Smart Finder reads files in your Desktop folder locally to build Zero-Move AI virtual folders and local RAG search.</string>
   <key>NSDocumentsFolderUsageDescription</key>

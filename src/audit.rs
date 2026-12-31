@@ -254,7 +254,7 @@ pub fn list_physical_dir(dir: &Path, show_hidden: bool) -> Result<Vec<crate::mod
             let mut entries = Vec::new();
             for entry in rd.flatten() {
                 let name = crate::safety::normalize_text_nfc(&entry.file_name().to_string_lossy());
-                if !show_hidden && name.starts_with('.') {
+                if !show_hidden && (name.starts_with('.') || name.starts_with("~$")) {
                     continue;
                 }
                 if matches!(name.as_str(), ".DS_Store" | "Thumbs.db" | "desktop.ini") {

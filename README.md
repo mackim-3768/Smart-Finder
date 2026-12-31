@@ -9,8 +9,8 @@ Drop files anywhere on your Mac — Smart Finder reads their actual contents loc
 
 ## Why 100% Pure Rust?
 
-- **Single Native Mach-O Binary (~11 MB, DMG ~7.2 MB)**: No Chromium/Electron bundle, no Python virtualenv, no localhost HTTP server startup delay.
-- **Native macOS Finder UX**: Clean light-theme Finder window (`eframe`/`egui`) with **Miller Columns**, **List**, and **Icons** views, **Quick Look** image thumbnails, macOS `NSOpenPanel` (`rfd`) folder picker, and crisp Korean + English typography (`AppleSDGothicNeo`).
+- **Single Native Mach-O Binary (~6.6 MB, DMG ~5.0 MB)**: No Chromium/Electron bundle, no Python virtualenv, no OpenGL canvas emulation, no localhost HTTP server startup delay.
+- **100% Authentic macOS Native AppKit Finder UI (`objc2-app-kit`)**: Rendered directly by macOS (`NSSplitViewController` floating Liquid Glass sidebar, `NSToolbar` unified pill controls, `NSTableViewStyle::Inset` rounded alternating rows, real `NSWorkspace` file/app icons, Apple SF Symbols, native `NSPopover` RAG answers, and `NSOpenPanel`).
 - **Zero-Move Virtual Folders**: Your physical files stay untouched on disk. Smart Finder projects a clean AI folder hierarchy over your existing folders and never moves or deletes files automatically.
 - **Self-Evolving AI Structure**: Runs continuous background evolution passes (`Rehome` / `Merge` / `Split`) while strictly preserving your manual renames and overrides (`manual_override`).
 - **Git Project Folder Grouping**: Automatically detects `.git` repositories and indexes each repository as **1 single read-only Git Project folder** (stripping any embedded tokens/credentials from `.git/config`) instead of unpacking thousands of source files.
@@ -84,7 +84,7 @@ src/
 ├── audit.rs         # 2.2s timeout-bounded macOS TCC-safe disk-vs-DB count parity audit
 ├── bg_indexer.rs    # Pure Rust background sync & periodic evolution thread
 ├── i18n.rs          # Default English (en) + instant Korean (ko) dictionary
-└── ui/mod.rs        # Native macOS Finder light-theme UI (Columns/List/Icons, Quick Look, Blueprint, 4-tab Settings, ⌘K RAG)
+└── ui/              # 100% Native macOS AppKit UI (objc2-app-kit: Liquid Glass Sidebar, Unified Toolbar, Inset List/Columns/Icons, Blueprint, 4-tab Settings, ⌘K RAG Popover)
 ```
 
 ---

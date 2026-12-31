@@ -9,8 +9,8 @@
 
 ## 왜 100% Pure Rust인가요?
 
-- **단일 네이티브 Mach-O 바이너리 (~11 MB, DMG ~7.2 MB)**: Electron/Chromium, Python 가상환경, 로컬 HTTP 서버 구동 대기 시간이 전혀 없습니다.
-- **macOS 네이티브 Finder UI**: 순백 라이트 테마의 **계층(Miller Columns) · 목록 · 아이콘** 뷰, **Quick Look** 실제 이미지 썸네일, macOS 네이티브 폴더 선택기(`rfd`), 선명한 한글/영문 시스템 폰트(`AppleSDGothicNeo`)를 제공합니다.
+- **단일 네이티브 Mach-O 바이너리 (~6.6 MB, DMG ~5.0 MB)**: Electron/Chromium, Python 가상환경, OpenGL 캔버스 에뮬레이션, 로컬 HTTP 서버 대기 시간이 전혀 없습니다.
+- **100% macOS 네이티브 AppKit Finder UI (`objc2-app-kit`)**: macOS OS가 직접 렌더링하는 플로팅 Liquid Glass 사이드바(`NSSplitViewController` + `SourceList`), 통합 알약 툴바(`NSToolbar`), 둥근 줄무늬 목록 뷰(`NSTableViewStyle::Inset`), 실제 `NSWorkspace` 파일/앱 아이콘, Apple SF Symbols, 네이티브 `NSPopover` RAG 답변창을 제공합니다.
 - **Zero-Move 가상 폴더**: 원본 파일은 디스크에서 단 1바이트도 이동하거나 삭제하지 않습니다. AI 가상 폴더 트리로 프로젝트별 구조를 탐색하고 원본 파일을 바로 열 수 있습니다.
 - **스스로 진화하는 AI 구조**: 백그라운드 진화 엔진(`Rehome` / `Merge` / `Split`)이 주기적으로 구조를 정교화하며, 사용자가 직접 수정한 폴더(`manual_override`)는 절대 덮어쓰지 않습니다.
 - **Git 프로젝트 폴더 단위 그룹화**: `.git` 저장소는 내부 소스 파일 수천 개를 풀지 않고 **단일 읽기 전용 `Git Project` 폴더 1개**로 묶어 관리합니다(`.git/config` 내 인증 토큰 자동 제거).
