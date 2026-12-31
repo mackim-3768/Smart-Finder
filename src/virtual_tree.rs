@@ -101,10 +101,6 @@ pub fn build_tree_and_table_from_mappings(
             "version_history"
         } else if folder.contains("Duplicates") {
             "duplicate"
-        } else if folder.starts_with("05. Auto Clusters") {
-            "cluster_llm"
-        } else if folder.starts_with("99. Review") {
-            "review"
         } else {
             "taxonomy"
         };
@@ -329,12 +325,18 @@ pub fn build_virtual_tree(
         .collect();
     let version_info = detect_version_statuses(&all_records, &folder_map);
 
-    // Preserve manual overrides
+    // Preserve manual overrides (skip legacy 5-root names during migration)
     let mut prev_overrides: HashMap<String, String> = HashMap::new();
     if mode == "hybrid" {
         if let Some(prev) = db.load_virtual_tree() {
             for pm in prev.mappings {
-                if pm.manual_override {
+                let is_legacy = pm.virtual_folder.starts_with("01. ThunderSoft")
+                    || pm.virtual_folder.starts_with("02. YONLAB")
+                    || pm.virtual_folder.starts_with("03. Personal")
+                    || pm.virtual_folder.starts_with("04. Development")
+                    || pm.virtual_folder.contains("Auto Clusters")
+                    || pm.virtual_folder.starts_with("99. Review");
+                if pm.manual_override && !is_legacy {
                     prev_overrides.insert(pm.file_id, pm.virtual_folder);
                 }
             }
@@ -360,8 +362,14 @@ pub fn build_virtual_tree(
                 true,
             )
         } else if is_dup {
+            let root_proj = dec
+                .target_folder
+                .split('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("MacKim");
             (
-                sanitize_relative_folder(&format!("{}/Duplicates", settings.review_folder)),
+                sanitize_relative_folder(&format!("{root_proj}/Duplicates")),
                 "Exact SHA-256 duplicate (virtual separation)".into(),
                 false,
             )
@@ -378,8 +386,8 @@ pub fn build_virtual_tree(
         } else {
             let mut vf = sanitize_relative_folder(&dec.target_folder);
             let mut rsn = dec.reason.clone();
-            if rec.mime_group == "git_project" && vf.starts_with(&settings.review_folder) {
-                vf = "04. Development/Projects".into();
+            if rec.mime_group == "git_project" && vf == "MacKim/Documents" {
+                vf = "MacKim/Projects".into();
                 rsn = "Git project folder grouping".into();
             }
             (vf, rsn, false)
@@ -435,7 +443,17 @@ pub fn build_virtual_tree(
 
 pub fn load_or_build_virtual_tree(settings: &TidySettings, db: &ProfileDatabase) -> VirtualTreeSnapshot {
     if let Some(snap) = db.load_virtual_tree() {
-        return snap;
+        let has_legacy = snap.tree_nodes.iter().any(|n| {
+            n.name.starts_with("01. ThunderSoft")
+                || n.name.starts_with("02. YONLAB")
+                || n.name.starts_with("03. Personal")
+                || n.name.starts_with("04. Development")
+                || n.name.contains("Auto Clusters")
+                || n.name.contains("Review")
+        });
+        if !has_legacy {
+            return snap;
+        }
     }
     build_virtual_tree(settings, db, None, "hybrid", None)
 }

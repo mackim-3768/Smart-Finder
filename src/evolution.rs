@@ -1,12 +1,8 @@
-use crate::classifier::cluster_vectors_kmeans;
 use crate::config::TidySettings;
 use crate::db::{utc_now_iso, ProfileDatabase};
 use crate::embeddings::{cosine_similarity, ensure_embeddings, l2_normalize, EmbeddingEngine};
 use crate::models::{EvolutionChange, EvolutionRunResult, VirtualFileMapping, VirtualTreeSnapshot};
-use crate::safety::sanitize_relative_folder;
-use crate::virtual_tree::{
-    build_tree_and_table_from_mappings, compute_cohesion_score, load_or_build_virtual_tree,
-};
+use crate::virtual_tree::{build_tree_and_table_from_mappings, load_or_build_virtual_tree};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -150,18 +146,15 @@ pub fn run_evolution_pass(
 
     let mut changes = Vec::new();
     let mut rehomed_count = 0usize;
-    let mut merged_count = 0usize;
-    let mut split_count = 0usize;
+    let merged_count = 0usize;
+    let split_count = 0usize;
 
-    // 1) Rehome: Rescue Review / low-confidence items
+    // Rehome low-confidence items strictly across clean taxonomy folders (MacKim / ThunderSoft / YOnLab)
+    // without ever spawning noisy auto-cluster or review folders.
     let profiles = compute_folder_profiles(&snap.mappings, &vectors);
     let eligible: Vec<String> = profiles
         .keys()
-        .filter(|f| {
-            !f.starts_with(&settings.review_folder)
-                && !f.ends_with("/History")
-                && !f.contains("Duplicates")
-        })
+        .filter(|f| !f.ends_with("/History") && !f.contains("Duplicates"))
         .cloned()
         .collect();
 
@@ -179,20 +172,15 @@ pub fn run_evolution_pass(
         let Some(fvec) = vectors.get(&m.file_id) else {
             continue;
         };
-        let in_review = m.virtual_folder.starts_with(&settings.review_folder);
-        if !in_review && m.score >= 82.0 {
+        if m.score >= 82.0 {
             continue;
         }
         evaluated += 1;
 
-        let cur_score = if in_review {
-            0.0
-        } else {
-            profiles
-                .get(&m.virtual_folder)
-                .map(|fp| score_against_folder(m, fvec, fp))
-                .unwrap_or(m.score)
-        };
+        let cur_score = profiles
+            .get(&m.virtual_folder)
+            .map(|fp| score_against_folder(m, fvec, fp))
+            .unwrap_or(m.score);
 
         let mut best_target: Option<String> = None;
         let mut best_score = cur_score;
@@ -217,10 +205,8 @@ pub fn run_evolution_pass(
             }
         }
 
-        let min_accept = if in_review { 58.0 } else { 68.0 };
-        let min_gain = if in_review { 0.0 } else { 10.0 };
         if let Some(target) = best_target {
-            if best_score >= min_accept && best_score >= cur_score + min_gain {
+            if best_score >= 68.0 && best_score >= cur_score + 10.0 {
                 let old_f = m.virtual_folder.clone();
                 m.virtual_folder = target.clone();
                 m.score = best_score;
@@ -242,168 +228,6 @@ pub fn run_evolution_pass(
                 });
             }
         }
-    }
-
-    // 2) Merge similar 05. Auto Clusters folders (>= 0.74 cosine)
-    let profiles2 = compute_folder_profiles(&snap.mappings, &vectors);
-    let mut auto_folders: Vec<String> = profiles2
-        .keys()
-        .filter(|f| f.starts_with("05. Auto Clusters/"))
-        .cloned()
-        .collect();
-    auto_folders.sort();
-
-    let mut merged_away: HashSet<String> = HashSet::new();
-    for i in 0..auto_folders.len() {
-        if changes.len() >= max_changes {
-            break;
-        }
-        let fa = &auto_folders[i];
-        if merged_away.contains(fa) {
-            continue;
-        }
-        for j in (i + 1)..auto_folders.len() {
-            if changes.len() >= max_changes {
-                break;
-            }
-            let fb = &auto_folders[j];
-            if merged_away.contains(fb) {
-                continue;
-            }
-            if let (Some(pa), Some(pb)) = (profiles2.get(fa), profiles2.get(fb)) {
-                let sim = cosine_similarity(&pa.centroid, &pb.centroid);
-                if sim >= 0.74 {
-                    let cnt_a = snap.mappings.iter().filter(|m| m.virtual_folder == *fa).count();
-                    let cnt_b = snap.mappings.iter().filter(|m| m.virtual_folder == *fb).count();
-                    let (keep, drop_f) = if cnt_a >= cnt_b { (fa, fb) } else { (fb, fa) };
-                    let mut moved = 0usize;
-                    for m in &mut snap.mappings {
-                        if m.virtual_folder == *drop_f && !m.manual_override {
-                            m.virtual_folder = keep.clone();
-                            m.reason = format!(
-                                "AI Evolution (Gen {generation}): Merged similar cluster ({:.0}%)",
-                                sim * 100.0
-                            );
-                            moved += 1;
-                        }
-                    }
-                    if moved > 0 {
-                        merged_away.insert(drop_f.clone());
-                        merged_count += 1;
-                        changes.push(EvolutionChange {
-                            kind: "merge".into(),
-                            title: format!(
-                                "{} → {}",
-                                drop_f.rsplit('/').next().unwrap_or(drop_f),
-                                keep.rsplit('/').next().unwrap_or(keep)
-                            ),
-                            from_folder: drop_f.clone(),
-                            to_folder: keep.clone(),
-                            affected_files: moved,
-                            reason: format!("High cluster similarity ({:.0}%)", sim * 100.0),
-                            score_before: None,
-                            score_after: Some((sim * 100.0).round()),
-                        });
-                        if drop_f == fa {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3) Split oversized (>=10) low-cohesion (<=64%) folders using O(N) K-Means
-    let mut folder_members: HashMap<String, Vec<String>> = HashMap::new();
-    for m in &snap.mappings {
-        if !m.manual_override
-            && !m.virtual_folder.starts_with(&settings.review_folder)
-            && !m.virtual_folder.ends_with("/History")
-            && !m.virtual_folder.contains("Duplicates")
-            && m.virtual_folder.matches('/').count() < 3
-        {
-            folder_members
-                .entry(m.virtual_folder.clone())
-                .or_default()
-                .push(m.file_id.clone());
-        }
-    }
-
-    for (folder, member_ids) in folder_members {
-        if changes.len() >= max_changes || member_ids.len() < 10 {
-            continue;
-        }
-        let coh = compute_cohesion_score(&member_ids, &vectors);
-        if coh > 64.0 {
-            continue;
-        }
-        let n_sub = if member_ids.len() >= 24 { 3 } else { 2 };
-        let sub_groups = cluster_vectors_kmeans(&member_ids, &vectors, n_sub, 3);
-        if sub_groups.len() < 2 {
-            continue;
-        }
-        let avg_new = sub_groups
-            .values()
-            .map(|ids| compute_cohesion_score(ids, &vectors))
-            .sum::<f32>()
-            / sub_groups.len() as f32;
-        if avg_new < coh + 8.0 {
-            continue;
-        }
-
-        let mut created_names = Vec::new();
-        let mut used = HashSet::new();
-        for (sub_idx, sub_ids) in sub_groups {
-            let sub_set: HashSet<&str> = sub_ids.iter().map(|s| s.as_str()).collect();
-            let mut kw_c: HashMap<String, usize> = HashMap::new();
-            for m in &snap.mappings {
-                if sub_set.contains(m.file_id.as_str()) {
-                    for k in m.keywords.iter().take(4) {
-                        *kw_c.entry(k.clone()).or_insert(0) += 1;
-                    }
-                }
-            }
-            let mut kws: Vec<(String, usize)> = kw_c.into_iter().collect();
-            kws.sort_by(|a, b| b.1.cmp(&a.1));
-            let base = if !kws.is_empty() {
-                kws.into_iter()
-                    .take(2)
-                    .map(|(k, _)| k)
-                    .collect::<Vec<_>>()
-                    .join("_")
-            } else {
-                format!("Topic_{}", sub_idx + 1)
-            };
-            let mut sub_name = base.clone();
-            let mut n = 2;
-            while !used.insert(sub_name.to_lowercase()) {
-                sub_name = format!("{base}_{n}");
-                n += 1;
-            }
-            let new_folder = sanitize_relative_folder(&format!("{folder}/{sub_name}"));
-            created_names.push(sub_name.clone());
-            for m in &mut snap.mappings {
-                if sub_set.contains(m.file_id.as_str()) && !m.manual_override {
-                    m.virtual_folder = new_folder.clone();
-                    m.reason = format!("AI Evolution (Gen {generation}): Split into {sub_name}");
-                }
-            }
-        }
-        split_count += 1;
-        changes.push(EvolutionChange {
-            kind: "split".into(),
-            title: format!(
-                "{} → {}",
-                folder.rsplit('/').next().unwrap_or(&folder),
-                created_names.join(", ")
-            ),
-            from_folder: folder.clone(),
-            to_folder: format!("{folder}/{{{}}}", created_names.join(", ")),
-            affected_files: member_ids.len(),
-            reason: format!("Cohesion improved {:.0}% → {:.0}%", coh, avg_new),
-            score_before: Some(coh),
-            score_after: Some(avg_new),
-        });
     }
 
     let (nodes, table, md) = build_tree_and_table_from_mappings(&snap.mappings, &vectors);

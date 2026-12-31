@@ -46,24 +46,18 @@ pub fn macos_entry_icon(entry: &FsEntry, size: f64) -> Retained<NSImage> {
 /// Authentic macOS Finder colored circular tag dot NSImage (Red/Orange/Yellow/Green/Blue/Purple/Gray)
 pub fn tag_dot_image(name: &str, idx: usize) -> Retained<NSImage> {
     let low = name.to_lowercase();
-    let color = if low.contains("review") || low.contains("99.") {
-        NSColor::systemRedColor()
-    } else if low.contains("development") || low.contains("04.") {
-        NSColor::systemOrangeColor()
-    } else if low.contains("cluster") || low.contains("05.") {
-        NSColor::systemYellowColor()
-    } else if low.contains("personal") || low.contains("03.") {
-        NSColor::systemGreenColor()
-    } else if low.contains("thundersoft") || low.contains("01.") {
+    let color = if low.contains("thundersoft") {
         NSColor::systemBlueColor()
-    } else if low.contains("yonlab") || low.contains("02.") {
+    } else if low.contains("yonlab") {
         NSColor::systemPurpleColor()
+    } else if low.contains("mackim") {
+        NSColor::systemOrangeColor()
     } else {
         match idx % 7 {
-            0 => NSColor::systemBlueColor(),
-            1 => NSColor::systemPurpleColor(),
-            2 => NSColor::systemGreenColor(),
-            3 => NSColor::systemOrangeColor(),
+            0 => NSColor::systemOrangeColor(),
+            1 => NSColor::systemBlueColor(),
+            2 => NSColor::systemPurpleColor(),
+            3 => NSColor::systemGreenColor(),
             4 => NSColor::systemYellowColor(),
             5 => NSColor::systemRedColor(),
             _ => NSColor::systemGrayColor(),

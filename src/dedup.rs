@@ -129,7 +129,7 @@ pub fn detect_version_statuses(
         let proj_folder = folder_map
             .get(&latest.id)
             .cloned()
-            .unwrap_or_else(|| "99. Review".into());
+            .unwrap_or_else(|| "MacKim/Documents".into());
 
         for (i, rec) in group.iter().enumerate() {
             let status = if i == group.len() - 1 {

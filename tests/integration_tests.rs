@@ -96,8 +96,8 @@ fn test_safety_guardrails_and_ml_allowlist() {
     let nfd = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
     assert_eq!(normalize_text_nfc(nfd), "한글");
     assert_eq!(
-        sanitize_relative_folder("../../01. ThunderSoft//Samsung/../ASA"),
-        "01. ThunderSoft/Samsung/ASA"
+        sanitize_relative_folder("../../ThunderSoft//AI Portal/../Meetings"),
+        "ThunderSoft/AI Portal/Meetings"
     );
 }
 
@@ -312,25 +312,36 @@ fn test_virtual_tree_classification_dedup_versions_evolution_and_rag() {
     assert_eq!(snap.total_files, 8);
     assert!(snap.tree_markdown.contains("AI Virtual Folder Tree Structure"));
 
+    // Strictly 3 clean top-level roots only (MacKim / ThunderSoft / YOnLab) — zero Auto Clusters or Review
+    for root_node in &snap.tree_nodes {
+        assert!(
+            matches!(root_node.name.as_str(), "MacKim" | "ThunderSoft" | "YOnLab"),
+            "Unexpected top-level root folder: {}",
+            root_node.name
+        );
+        assert!(!root_node.name.contains("Auto Clusters"));
+        assert!(!root_node.name.contains("Review"));
+    }
+
     // Content-based separation of 회의록_A vs 회의록_B
     let m_a = snap.mappings.iter().find(|m| m.filename == "회의록_A.txt").unwrap();
     let m_b = snap.mappings.iter().find(|m| m.filename == "회의록_B.txt").unwrap();
     assert!(
-        m_a.virtual_folder.starts_with("01. ThunderSoft"),
+        m_a.virtual_folder.starts_with("ThunderSoft"),
         "expected ThunderSoft, got {}",
         m_a.virtual_folder
     );
     assert!(
-        m_b.virtual_folder.starts_with("02. YONLAB"),
-        "expected YONLAB, got {}",
+        m_b.virtual_folder.starts_with("YOnLab"),
+        "expected YOnLab, got {}",
         m_b.virtual_folder
     );
 
-    // Exact duplicate separated into 99. Review/Duplicates
+    // Exact duplicate separated into {ProjectRoot}/Duplicates
     let dup_count = snap.mappings.iter().filter(|m| m.is_duplicate).count();
     assert_eq!(dup_count, 1);
     let dup_item = snap.mappings.iter().find(|m| m.is_duplicate).unwrap();
-    assert!(dup_item.virtual_folder.contains("Duplicates"));
+    assert!(dup_item.virtual_folder.ends_with("/Duplicates"));
 
     // Version base title extraction (underscores normalized to spaces)
     assert_eq!(extract_base_title("Portal_개선안_v2(1).pptx"), "Portal 개선안");
@@ -349,13 +360,13 @@ fn test_virtual_tree_classification_dedup_versions_evolution_and_rag() {
     assert_eq!(git_entry.kind, "Git Project");
 
     // Rename virtual folder -> sets manual_override = true
-    let renamed = rename_virtual_folder(&settings, &db, &m_b.virtual_folder, "02. YONLAB/CareLight-Custom");
+    let renamed = rename_virtual_folder(&settings, &db, &m_b.virtual_folder, "YOnLab/CareLight-Custom");
     let m_b_after = renamed
         .mappings
         .iter()
         .find(|m| m.filename == "회의록_B.txt")
         .unwrap();
-    assert_eq!(m_b_after.virtual_folder, "02. YONLAB/CareLight-Custom");
+    assert_eq!(m_b_after.virtual_folder, "YOnLab/CareLight-Custom");
     assert!(m_b_after.manual_override);
 
     // Evolution pass preserves manual_override and records generation history
@@ -369,7 +380,7 @@ fn test_virtual_tree_classification_dedup_versions_evolution_and_rag() {
         .find(|m| m.filename == "회의록_B.txt")
         .unwrap();
     assert_eq!(
-        m_b_post.virtual_folder, "02. YONLAB/CareLight-Custom",
+        m_b_post.virtual_folder, "YOnLab/CareLight-Custom",
         "Evolution must never overwrite manual_override!"
     );
 
@@ -411,4 +422,20 @@ fn test_settings_persistence_and_hidden_prune() {
     assert_eq!(reloaded.language, AppLanguage::Ko);
     assert_eq!(reloaded.max_indexed_files, 12_500);
     assert!(!reloaded.group_git_projects);
+
+    // Legacy 5-root taxonomy auto-migrates cleanly to MacKim / ThunderSoft / YOnLab
+    let mut legacy = reloaded.clone();
+    legacy.review_folder = "99. Review".into();
+    legacy.categories[0].folder = "01. ThunderSoft/Samsung/AI Portal".into();
+    db.save_settings(&legacy).unwrap();
+    let migrated = db.load_settings();
+    assert_eq!(migrated.review_folder, "MacKim/Documents");
+    assert!(migrated
+        .categories
+        .iter()
+        .all(|c| c.folder.starts_with("ThunderSoft/")
+            || c.folder.starts_with("YOnLab/")
+            || c.folder.starts_with("MacKim/")));
+    assert_eq!(migrated.language, AppLanguage::Ko);
+    assert_eq!(migrated.max_indexed_files, 12_500);
 }

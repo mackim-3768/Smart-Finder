@@ -100,11 +100,11 @@ pub fn name_cluster(
     };
 
     let folder = if top_kws.len() >= 2 {
-        format!("05. Auto Clusters/{}_{}", top_kws[0], top_kws[1])
+        format!("MacKim/{}_{}", top_kws[0], top_kws[1])
     } else if top_kws.len() == 1 {
-        format!("05. Auto Clusters/{}_{}", top_kws[0], mime_label)
+        format!("MacKim/{}_{}", top_kws[0], mime_label)
     } else {
-        format!("05. Auto Clusters/{}_{}", mime_label, cluster_idx + 1)
+        format!("MacKim/{}_{}", mime_label, cluster_idx + 1)
     };
     let kw_desc = if top_kws.is_empty() {
         mime_label.to_string()
@@ -137,7 +137,7 @@ fn try_ollama_name_cluster(
         .collect::<Vec<_>>()
         .join("\n");
     let prompt = format!(
-        "Group these local files into one concise 2-level folder path starting with '05. Auto Clusters/'. Return JSON only: {{\"folder\": \"...\", \"reason\": \"...\"}}\n{sample}"
+        "Group these local files into one concise 2-level folder path starting with 'MacKim/'. Return JSON only: {{\"folder\": \"...\", \"reason\": \"...\"}}\n{sample}"
     );
     let resp = agent
         .post(&url)
@@ -294,18 +294,19 @@ pub fn classify_files(
         }
         for rec in records {
             if !assigned.contains(&rec.id) {
+                let (fallback_folder, fallback_reason) = classify_mackim_fallback(rec);
                 decisions.insert(
                     rec.id.clone(),
                     ClassificationDecision {
-                        target_folder: settings.review_folder.clone(),
-                        score: 30.0,
-                        status: "review".into(),
-                        mode_source: "review".into(),
+                        target_folder: fallback_folder,
+                        score: 58.0,
+                        status: "recommended".into(),
+                        mode_source: "taxonomy".into(),
                         breakdown: ScoreBreakdown {
-                            total_score: 30.0,
+                            total_score: 58.0,
                             ..Default::default()
                         },
-                        reason: "Below cluster threshold — Review".into(),
+                        reason: fallback_reason,
                     },
                 );
             }
@@ -336,7 +337,6 @@ pub fn classify_files(
     let feedback_rows = db.list_feedback();
     let weights = settings.weights.normalized();
     let now_ts = Utc::now().timestamp() as f64;
-    let mut unassigned: Vec<&FileRecord> = Vec::new();
 
     for rec in records {
         let Some(fvec) = vectors.get(&rec.id) else {
@@ -430,8 +430,8 @@ pub fn classify_files(
             }
         }
 
-        // Accept taxonomy match if score >= max(52, auto_threshold - 25) or strong keyword match
-        let accept_floor = (settings.auto_threshold - 28.0).clamp(48.0, 72.0);
+        // Accept taxonomy match if score >= 44.0; otherwise cleanly route into MacKim by file type (never Auto Clusters / Review!)
+        let accept_floor = (settings.auto_threshold - 30.0).clamp(42.0, 62.0);
         if best_score >= accept_floor {
             decisions.insert(
                 rec.id.clone(),
@@ -449,44 +449,65 @@ pub fn classify_files(
                 },
             );
         } else {
-            unassigned.push(rec);
+            let (fallback_folder, fallback_reason) = classify_mackim_fallback(rec);
             decisions.insert(
                 rec.id.clone(),
                 ClassificationDecision {
-                    target_folder: settings.review_folder.clone(),
-                    score: (best_score * 10.0).round() / 10.0,
-                    status: "review".into(),
-                    mode_source: "review".into(),
+                    target_folder: fallback_folder,
+                    score: best_score.max(58.0),
+                    status: "recommended".into(),
+                    mode_source: "taxonomy".into(),
                     breakdown: best_breakdown,
-                    reason: format!("Below threshold ({:.1} pts) — Review", best_score),
+                    reason: fallback_reason,
                 },
             );
         }
     }
-
-    // Cluster unassigned files into clean 05. Auto Clusters
-    if unassigned.len() >= eff_min {
-        let u_ids: Vec<String> = unassigned.iter().map(|r| r.id.clone()).collect();
-        let k = (unassigned.len() / divisor).clamp(2, max_k);
-        let clusters = cluster_vectors_kmeans(&u_ids, vectors, k, eff_min);
-        let by_id: HashMap<&str, &FileRecord> =
-            unassigned.iter().map(|r| (r.id.as_str(), *r)).collect();
-        for (cid, member_ids) in clusters {
-            let members: Vec<&FileRecord> = member_ids
-                .iter()
-                .filter_map(|id| by_id.get(id.as_str()).copied())
-                .collect();
-            let (folder, reason) = name_cluster(&members, cid, settings);
-            for rec in members {
-                if let Some(prev) = decisions.get_mut(&rec.id) {
-                    prev.target_folder = folder.clone();
-                    prev.mode_source = "cluster_llm".into();
-                    prev.score = prev.score.max(66.0);
-                    prev.reason = reason.clone();
-                }
-            }
-        }
-    }
-
     decisions
+}
+
+fn classify_mackim_fallback(rec: &FileRecord) -> (String, String) {
+    let ext = rec.extension.to_lowercase();
+    let mg = rec.mime_group.as_str();
+    if mg == "git_project"
+        || mg == "code"
+        || matches!(
+            ext.as_str(),
+            ".rs" | ".py" | ".ts" | ".tsx" | ".js" | ".jsx" | ".go" | ".sh" | ".toml" | ".json"
+                | ".yaml" | ".yml" | ".c" | ".cpp" | ".swift" | ".patch"
+        )
+    {
+        (
+            "MacKim/Projects".into(),
+            "Personal development / code project".into(),
+        )
+    } else if mg == "image"
+        || mg == "video"
+        || mg == "audio"
+        || matches!(
+            ext.as_str(),
+            ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".heic" | ".mp4" | ".mov" | ".m4a"
+                | ".mp3" | ".wav"
+        )
+    {
+        (
+            "MacKim/Media & Screenshots".into(),
+            "Personal media / image / recording".into(),
+        )
+    } else if mg == "archive"
+        || matches!(
+            ext.as_str(),
+            ".zip" | ".tar" | ".gz" | ".tgz" | ".dmg" | ".pkg" | ".iso" | ".7z"
+        )
+    {
+        (
+            "MacKim/Archives & Installers".into(),
+            "Downloaded archive / installer package".into(),
+        )
+    } else {
+        (
+            "MacKim/Documents".into(),
+            "Personal document / general file".into(),
+        )
+    }
 }

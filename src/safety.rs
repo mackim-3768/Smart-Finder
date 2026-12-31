@@ -384,7 +384,7 @@ pub fn sanitize_relative_folder(folder: &str) -> String {
         })
         .collect();
     if parts.is_empty() {
-        "99. Review".to_string()
+        "MacKim/Documents".to_string()
     } else {
         parts.join("/")
     }

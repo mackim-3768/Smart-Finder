@@ -110,7 +110,7 @@ fn default_threshold() -> f32 {
     85.0
 }
 fn default_review_folder() -> String {
-    "99. Review".to_string()
+    "MacKim/Documents".to_string()
 }
 fn default_max_indexed() -> usize {
     10_000
@@ -222,8 +222,8 @@ impl TidySettings {
         Self {
             profile: safe,
             language: AppLanguage::En,
-            auto_threshold: 85.0,
-            review_folder: "99. Review".to_string(),
+            auto_threshold: 75.0,
+            review_folder: "MacKim/Documents".to_string(),
             enable_filename_standardization: false,
             auto_sync_enabled: true,
             max_indexed_files: 10_000,
@@ -242,24 +242,29 @@ impl TidySettings {
 
 pub fn default_work_categories() -> Vec<CategoryRule> {
     vec![
+        // ========== 1. ThunderSoft ==========
         CategoryRule {
-            folder: "01. ThunderSoft/Samsung/AI Portal".into(),
-            description: "Samsung Exynos Eco AI Portal planning, decks, and reports".into(),
+            folder: "ThunderSoft/AI Portal".into(),
+            description: "Samsung Exynos Eco AI Portal planning, decks, vendor room, and reports".into(),
             keywords: vec![
-                "exynos", "portal", "ai portal", "eco portal", "thundersoft", "samsung", "기획",
-                "개선안", "보고서",
+                "exynos", "portal", "ai portal", "eco portal", "thundersoft", "samsung",
+                "벤더룸", "pepero", "ts_", "tsk_", "기획", "개선안", "보고서", "대응_현황",
+                "검토 사항", "aiweb", "ai_web", "llm 신청자", "삼성",
             ]
             .into_iter()
             .map(String::from)
             .collect(),
-            extensions: vec![".pptx", ".pdf", ".docx"].into_iter().map(String::from).collect(),
+            extensions: vec![".pptx", ".pdf", ".docx", ".xlsx", ".md"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
         },
         CategoryRule {
-            folder: "01. ThunderSoft/Samsung/Security".into(),
-            description: "Security audit, AWS compliance, PQC cryptography inventory".into(),
+            folder: "ThunderSoft/Security".into(),
+            description: "Security audit, AWS compliance, PQC cryptography inventory, incident reports".into(),
             keywords: vec![
                 "pqc", "보안", "security", "aws", "암호자산", "점검", "이행점검", "취약점",
-                "audit", "compliance",
+                "보안사고", "사실관계확인서", "audit", "compliance",
             ]
             .into_iter()
             .map(String::from)
@@ -270,35 +275,42 @@ pub fn default_work_categories() -> Vec<CategoryRule> {
                 .collect(),
         },
         CategoryRule {
-            folder: "01. ThunderSoft/Samsung/Device Farm".into(),
-            description: "Device Farm CLI, SDK releases, validation tools".into(),
+            folder: "ThunderSoft/Device Farm".into(),
+            description: "Device Farm CLI, SDK releases, ASA validation tools, Gauss, ENN".into(),
             keywords: vec![
-                "devicefarm", "device farm", "cli", "sdk", "release", "asa", "validator", "enn",
-                "snr", "latency",
+                "devicefarm", "device farm", "sdk", "release", "asa", "validator", "enn",
+                "snr", "latency", "gauss", "릴리스", "regression", "bart", "ebart",
             ]
             .into_iter()
             .map(String::from)
             .collect(),
-            extensions: vec![".zip", ".tar", ".gz", ".dmg", ".sh"]
+            extensions: vec![".zip", ".tar", ".gz", ".dmg", ".sh", ".eml"]
                 .into_iter()
                 .map(String::from)
                 .collect(),
         },
         CategoryRule {
-            folder: "01. ThunderSoft/Samsung/Meetings".into(),
-            description: "Samsung S.LSI / ASA meeting notes and action items".into(),
-            keywords: vec!["회의록", "meeting", "minutes", "asa", "이관", "삼성전자", "s.lsi"]
+            folder: "ThunderSoft/Meetings".into(),
+            description: "Samsung S.LSI / ASA meeting notes, onboarding, and team ops".into(),
+            keywords: vec![
+                "회의록", "meeting", "minutes", "이관", "삼성전자", "s.lsi", "onboarding",
+                "11_ts", "12_sst",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            extensions: vec![".docx", ".md", ".txt", ".pptx", ".eml"]
                 .into_iter()
                 .map(String::from)
                 .collect(),
-            extensions: vec![".docx", ".md", ".txt"].into_iter().map(String::from).collect(),
         },
+        // ========== 2. YOnLab ==========
         CategoryRule {
-            folder: "02. YONLAB/Care-Light".into(),
-            description: "YONLAB Care-Light AI proposals and business plans".into(),
+            folder: "YOnLab/Care-Light".into(),
+            description: "YOnLab Care-Light AI proposals, requirements, Q&A, and business plans".into(),
             keywords: vec![
                 "yonlab", "와이온랩", "care-light", "carelight", "학교폭력", "예방", "제안서",
-                "사업계획서",
+                "사업계획서", "요구사항", "질의사항", "답변서", "ai_자동화", "ai 자동화", "13_yl",
             ]
             .into_iter()
             .map(String::from)
@@ -309,49 +321,87 @@ pub fn default_work_categories() -> Vec<CategoryRule> {
                 .collect(),
         },
         CategoryRule {
-            folder: "02. YONLAB/Watch".into(),
-            description: "YONLAB wearable sensor & smartwatch technical review".into(),
-            keywords: vec!["watch", "웨어러블", "센서", "기술검토", "심박", "wearable", "iot"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            extensions: vec![".md", ".pdf", ".docx"].into_iter().map(String::from).collect(),
-        },
-        CategoryRule {
-            folder: "03. Personal/Screenshots".into(),
-            description: "macOS screenshots and screen captures".into(),
-            keywords: vec!["스크린샷", "screenshot", "capture", "캡처", "screen shot"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            extensions: vec![".png", ".jpg", ".jpeg", ".webp"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-        },
-        CategoryRule {
-            folder: "03. Personal/Photos".into(),
-            description: "Personal photos and camera images".into(),
-            keywords: vec!["img_", "photo", "사진", "여행", "카메라", "dsc_"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            extensions: vec![".jpg", ".jpeg", ".heic", ".png"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-        },
-        CategoryRule {
-            folder: "04. Development/Projects".into(),
-            description: "Git code repositories, SDKs, scripts, and dev tools".into(),
+            folder: "YOnLab/Watch".into(),
+            description: "YOnLab wearable sensor & smartwatch technical review".into(),
             keywords: vec![
-                "git project", "repository", "cargo", "package", "sdk", "tool", "script",
-                "docker", "api", "cli", "rust", "python",
+                "watch", "웨어러블", "센서", "기술검토", "심박", "wearable", "iot", "redeye",
+                "15_redeye",
+            ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            extensions: vec![".md", ".pdf", ".docx"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        CategoryRule {
+            folder: "YOnLab/Meetings & Ops".into(),
+            description: "YOnLab team calls, founder discussions, and operational notes".into(),
+            keywords: vec!["yubi", "이근영", "와이온", "돌봄", "통화"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            extensions: vec![".m4a", ".mp3", ".docx", ".md", ".txt"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        // ========== 3. MacKim (Personal Projects & Files) ==========
+        CategoryRule {
+            folder: "MacKim/Projects".into(),
+            description: "MacKim personal Git projects, HomeLab, Smart Finder, scripts, and dev tools".into(),
+            keywords: vec![
+                "git project", "repository", "homelab", "smart-finder", "smart finder", "tidyai",
+                "mackim", "cargo", "rust", "python", "docker", "script", "diagnostics", "motrex",
+                "14_mac", "01_workspace",
             ]
             .into_iter()
             .map(String::from)
             .collect(),
             extensions: vec![".rs", ".py", ".ts", ".js", ".sh", ".json", ".toml", ".yaml"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        CategoryRule {
+            folder: "MacKim/Documents".into(),
+            description: "Personal documents, resumes, receipts, research notes, and emails".into(),
+            keywords: vec![
+                "이력서", "resume", "계약서", "영수증", "invoice", "메모", "note", "study",
+                "research", "시나리오",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            extensions: vec![".pdf", ".docx", ".xlsx", ".md", ".txt", ".eml"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        CategoryRule {
+            folder: "MacKim/Media & Screenshots".into(),
+            description: "Screenshots, personal photos, generated images, audio, and video".into(),
+            keywords: vec![
+                "스크린샷", "screenshot", "capture", "캡처", "screen shot", "img_", "photo",
+                "사진", "gemini_generated", "dsc_",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            extensions: vec![".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif", ".mp4", ".mov", ".m4a"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        },
+        CategoryRule {
+            folder: "MacKim/Archives & Installers".into(),
+            description: "Downloaded archives, disk images, and installers".into(),
+            keywords: vec!["archive", "backup", "installer", "setup", "download"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            extensions: vec![".zip", ".tar", ".gz", ".tgz", ".dmg", ".pkg"]
                 .into_iter()
                 .map(String::from)
                 .collect(),

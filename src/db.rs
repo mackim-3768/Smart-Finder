@@ -117,8 +117,27 @@ impl ProfileDatabase {
             {
                 if let Ok(mut parsed) = serde_json::from_str::<TidySettings>(&raw) {
                     parsed.profile = self.profile.clone();
-                    if parsed.categories.is_empty() {
-                        parsed.categories = TidySettings::default_for_profile(&self.profile).categories;
+                    let has_legacy_taxonomy = parsed.review_folder == "99. Review"
+                        || parsed.categories.iter().any(|c| {
+                            c.folder.starts_with("01. ThunderSoft")
+                                || c.folder.starts_with("02. YONLAB")
+                                || c.folder.starts_with("03. Personal")
+                                || c.folder.starts_with("04. Development")
+                                || c.folder.starts_with("05. Auto Clusters")
+                                || c.folder.starts_with("99. Review")
+                        });
+                    if parsed.categories.is_empty() || has_legacy_taxonomy {
+                        let fresh = TidySettings::default_for_profile(&self.profile);
+                        parsed.categories = fresh.categories;
+                        parsed.review_folder = fresh.review_folder;
+                        if parsed.auto_threshold >= 85.0 {
+                            parsed.auto_threshold = fresh.auto_threshold;
+                        }
+                        let _ = self.save_settings(&parsed);
+                        let _ = conn.execute(
+                            "DELETE FROM virtual_tree WHERE profile = ?1",
+                            params![self.profile],
+                        );
                     }
                     return parsed;
                 }
